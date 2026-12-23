@@ -42,8 +42,6 @@ import type {
   PeerSummary,
 } from "./types";
 
-export const MAX_SEND_CHARS = 400;
-export const MAX_SPAWN_CHARS = 8000;
 export const MAX_MESSAGE_LOG = 64;
 export const MESSAGE_LOG_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_COOLDOWN_SECONDS = 15;
@@ -415,11 +413,6 @@ export async function handleSend(
   if (!body) {
     throw new Error("Message text must not be empty");
   }
-  if (body.length > MAX_SEND_CHARS) {
-    throw new Error(
-      `Message text exceeds ${MAX_SEND_CHARS} characters (got ${body.length}); summarize instead`,
-    );
-  }
   const targetResolved = await resolvePeer(targetRef, deps);
   if (targetResolved.error) {
     throw new Error(`Unable to verify target peer: ${targetResolved.error}`);
@@ -558,9 +551,6 @@ export async function handleSpawn(
   const text = sanitizeInline(options.text);
   if (!text) {
     throw new Error("Spawn prompt text must not be empty");
-  }
-  if (text.length > MAX_SPAWN_CHARS) {
-    throw new Error(`Spawn prompt exceeds ${MAX_SPAWN_CHARS} characters (got ${text.length})`);
   }
   if (options.mode && !["plan", "accept-edits", "auto"].includes(options.mode)) {
     throw new Error(`Invalid mode: ${options.mode}`);

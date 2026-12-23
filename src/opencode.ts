@@ -137,7 +137,7 @@ export function createPeerBridgePlugin(overrides: PeerBridgePluginOptions = {}) 
         editor.add({
           name: "send",
           description:
-            "Send a guarded peer message (<= 400 chars, 15s per-direction cooldown, one reply per cycle) to another peer.",
+            "Send a guarded peer message (15s per-direction cooldown, one reply per cycle) to another peer.",
           input: {
             type: "object",
             properties: {

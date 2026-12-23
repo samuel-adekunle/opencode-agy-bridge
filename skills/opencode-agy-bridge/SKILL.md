@@ -42,7 +42,7 @@ node "$HOME/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge
 
 ## Guardrails
 
-- Message text is capped at 400 characters and sanitized of control characters.
+- Message text is sanitized of control characters with no character cap.
 - Per-sender/target cooldown defaults to 15 seconds
   (`OPENCODE_AGY_BRIDGE_COOLDOWN_SECONDS`).
 - `reply` requires a pending inbound `request` or `delta`; one reply per cycle

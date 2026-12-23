@@ -74,7 +74,7 @@ The OpenCode plugin registers Code Mode tools under the `peer` namespace:
 
 ## Guardrails
 
-- Message text is sanitized and capped at 400 characters.
+- Message text is sanitized (control characters removed) with no character cap.
 - Cooldown defaults to 15 seconds per sender-target direction.
 - `reply` requires an unanswered inbound `request` or `delta` (one reply per cycle).
 - Targets must exist and be unarchived.

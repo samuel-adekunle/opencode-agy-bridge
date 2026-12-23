@@ -1,6 +1,6 @@
 {
   "name": "opencode-agy-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bidirectional peer bridge between Antigravity (agy) conversations and OpenCode V2 sessions: list, read, send, and spawn across harnesses with deep links and loop guardrails.",
   "license": "MIT",
   "type": "module",

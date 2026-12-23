@@ -748,8 +748,6 @@ import {
   writeFileSync
 } from "node:fs";
 import path4 from "node:path";
-var MAX_SEND_CHARS = 400;
-var MAX_SPAWN_CHARS = 8000;
 var MAX_MESSAGE_LOG = 64;
 var MESSAGE_LOG_TTL_MS = 24 * 60 * 60 * 1000;
 var DEFAULT_COOLDOWN_SECONDS = 15;
@@ -1015,9 +1013,6 @@ async function handleSend(options, deps = {}) {
   if (!body) {
     throw new Error("Message text must not be empty");
   }
-  if (body.length > MAX_SEND_CHARS) {
-    throw new Error(`Message text exceeds ${MAX_SEND_CHARS} characters (got ${body.length}); summarize instead`);
-  }
   const targetResolved = await resolvePeer(targetRef, deps);
   if (targetResolved.error) {
     throw new Error(`Unable to verify target peer: ${targetResolved.error}`);
@@ -1116,9 +1111,6 @@ async function handleSpawn(options, deps = {}) {
   const text = sanitizeInline(options.text);
   if (!text) {
     throw new Error("Spawn prompt text must not be empty");
-  }
-  if (text.length > MAX_SPAWN_CHARS) {
-    throw new Error(`Spawn prompt exceeds ${MAX_SPAWN_CHARS} characters (got ${text.length})`);
   }
   if (options.mode && !["plan", "accept-edits", "auto"].includes(options.mode)) {
     throw new Error(`Invalid mode: ${options.mode}`);
@@ -1237,7 +1229,7 @@ Commands (print JSON to stdout):
   read <agent:id> [--limit N] [--max-chars N]
                                         Read recent messages from a peer
   send <agent:id> <text...> [--from <agent:id>] [--kind request|delta|reply|notify]
-                                        Send a guarded peer message (<= 400 chars)
+                                        Send a guarded peer message
   spawn [--target <agent:id>] [--agent agy|opencode] [--mode plan|accept-edits|auto] [--model M] [--title T] <text...>
                                         Continue a peer turn or launch a new background session
   status                                Show bridge state and endpoint availability

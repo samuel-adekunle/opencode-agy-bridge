@@ -268,9 +268,9 @@ describe("peer bridge core", () => {
     expect(res.total).toBe(2);
   });
 
-  test("handleSend enforces length, cooldown, reply guard, and removes failed deliveries", async () => {
+  test("handleSend accepts long messages, enforces cooldown, reply guard, and removes failed deliveries", async () => {
     let delivered = true;
-    const deliveries: unknown[] = [];
+    const deliveries: Array<{ rawText: string }> = [];
     const deps: PeerDeps = {
       env,
       resolvePeer,
@@ -280,9 +280,12 @@ describe("peer bridge core", () => {
         return { delivered, transport: "test" };
       },
     };
-    await expect(
-      handleSend({ target: "opencode:ses_1", text: "x".repeat(401), from: "agy:c1" }, deps),
-    ).rejects.toThrow("exceeds 400");
+    const longRes = await handleSend(
+      { target: "opencode:ses_long", text: "x".repeat(2000), from: "agy:c1" },
+      deps,
+    );
+    expect(longRes.delivered).toBe(true);
+    expect(deliveries[0]?.rawText.length).toBe(2000);
 
     const first = await handleSend(
       { target: "opencode:ses_1", text: "hello", kind: "request", from: "agy:c1" },
@@ -290,7 +293,7 @@ describe("peer bridge core", () => {
     );
     expect(first.delivered).toBe(true);
     expect(first.links.to).toBe("https://oc.example/?session=ses_1");
-    expect(deliveries[0]).toMatchObject({
+    expect(deliveries[1]).toMatchObject({
       text: "[peer from=agy:c1 kind=request] hello",
       rawText: "hello",
     });
@@ -313,7 +316,7 @@ describe("peer bridge core", () => {
       deps,
     );
     expect(failed.delivered).toBe(false);
-    expect(readState(statePaths(deps).statePath).messageLog.length).toBe(1);
+    expect(readState(statePaths(deps).statePath).messageLog.length).toBe(2);
 
     nowMs += 16_000;
     delivered = true;
@@ -322,7 +325,7 @@ describe("peer bridge core", () => {
       deps,
     );
     expect(okReply.delivered).toBe(true);
-    expect(readState(statePaths(deps).statePath).messageLog.length).toBe(2);
+    expect(readState(statePaths(deps).statePath).messageLog.length).toBe(3);
   });
 
   test("handleSpawn continues agy and opencode peers and launches new sessions", async () => {

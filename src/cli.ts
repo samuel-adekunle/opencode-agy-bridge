@@ -14,7 +14,7 @@ Commands (print JSON to stdout):
   read <agent:id> [--limit N] [--max-chars N]
                                         Read recent messages from a peer
   send <agent:id> <text...> [--from <agent:id>] [--kind request|delta|reply|notify]
-                                        Send a guarded peer message (<= 400 chars)
+                                        Send a guarded peer message
   spawn [--target <agent:id>] [--agent agy|opencode] [--mode plan|accept-edits|auto] [--model M] [--title T] <text...>
                                         Continue a peer turn or launch a new background session
   status                                Show bridge state and endpoint availability
