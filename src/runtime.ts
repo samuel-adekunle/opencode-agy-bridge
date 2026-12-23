@@ -1,0 +1,123 @@
+import { spawn } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import type { DeliveryResult, SpawnResult } from "./types";
+
+export interface SpawnDetachedResult {
+  ok: boolean;
+  detail?: string;
+}
+
+export interface PeerDeps {
+  env?: NodeJS.ProcessEnv;
+  fetchFn?: typeof fetch;
+  nowMs?: () => number;
+  spawnDetached?: (command: string, args: string[], cwd?: string) => SpawnDetachedResult;
+  deliver?: (request: {
+    target: { agent: "agy" | "opencode"; sessionId: string };
+    text: string;
+    rawText: string;
+    fromPeerKey: string;
+    kind: string;
+  }) => Promise<DeliveryResult>;
+  resolvePeer?: (
+    agent: "agy" | "opencode",
+    sessionId: string,
+  ) => Promise<{ found: boolean; archived: boolean; title: string }>;
+  agyDaemonInfoPath?: string;
+  agyBrainDir?: string;
+  agyConfigPath?: string;
+  opencodeServiceInfoPaths?: string[];
+  stateDir?: string;
+}
+
+export function resolveEnv(deps: PeerDeps = {}): NodeJS.ProcessEnv {
+  return deps.env ?? process.env;
+}
+
+export function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function spawnDetached(
+  command: string,
+  args: string[],
+  cwd?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): SpawnDetachedResult {
+  try {
+    const child = spawn(command, args, {
+      detached: true,
+      stdio: "ignore",
+      cwd,
+      env,
+    });
+    child.on("error", () => {});
+    child.unref();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function resolveSpawnDetached(deps: PeerDeps = {}): NonNullable<PeerDeps["spawnDetached"]> {
+  if (deps.spawnDetached) {
+    return deps.spawnDetached;
+  }
+  const env = resolveEnv(deps);
+  return (command, args, cwd) => spawnDetached(command, args, cwd, env);
+}
+
+export function resolveSpawnResult(result: SpawnDetachedResult, transport: string): SpawnResult {
+  if (result.ok) {
+    return { spawned: true, transport };
+  }
+  return {
+    spawned: false,
+    transport,
+    ...(result.detail ? { detail: result.detail } : {}),
+  };
+}
+
+export function defaultStateDir(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.OPENCODE_AGY_BRIDGE_STATE_DIR?.trim();
+  if (configured) {
+    return configured;
+  }
+  return path.join(os.homedir(), ".local", "state", "opencode-agy-bridge");
+}
+
+export function defaultAgyBrainDir(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.AGY_BRAIN_DIR?.trim();
+  if (configured) {
+    return configured;
+  }
+  return path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+}
+
+export function defaultAgyDaemonInfoPath(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.ANTIGRAVITY_DAEMON_INFO_PATH?.trim();
+  if (configured) {
+    return configured;
+  }
+  return path.join(os.homedir(), ".gemini", "antigravity-cli", "daemon", "cli-server.json");
+}
+
+export function defaultOpenCodeServiceInfoPaths(env: NodeJS.ProcessEnv = process.env): string[] {
+  const configured = env.OPENCODE_SERVICE_INFO_PATH?.trim();
+  if (configured) {
+    return [configured];
+  }
+  return [
+    path.join(os.homedir(), ".local", "state", "opencode", "service.json"),
+    path.join(os.homedir(), ".config", "opencode", "service.json"),
+  ];
+}

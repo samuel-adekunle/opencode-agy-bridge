@@ -1,0 +1,99 @@
+# opencode-agy-bridge
+
+Bidirectional peer bridge between **Antigravity (`agy`)** conversations and
+**OpenCode V2** sessions. Lets either harness list active peers on both sides,
+read recent messages, send guarded peer messages, and spawn turns across
+harnesses, with clickable deep links into both UIs.
+
+## Install
+
+### Antigravity (`agy`)
+
+```bash
+git clone --depth 1 https://github.com/samuel-adekunle/opencode-agy-bridge /tmp/opencode-agy-bridge
+agy plugin install /tmp/opencode-agy-bridge
+rm -rf /tmp/opencode-agy-bridge
+```
+
+Validate before installing:
+
+```bash
+agy plugin validate https://github.com/samuel-adekunle/opencode-agy-bridge --strict
+```
+
+### OpenCode V2
+
+```bash
+opencode plugin add github:samuel-adekunle/opencode-agy-bridge#main
+opencode plugin list
+```
+
+Verify the shared CLI:
+
+```bash
+node ~/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge.mjs status
+```
+
+## Peer Keys and Links
+
+Peers are addressed as `agy:<conversation-uuid>` or `opencode:<ses_id>` (bare
+UUIDs default to `agy`; bare `ses_*` IDs default to `opencode`).
+
+- **Antigravity deep link:** `https://antigravity.google.com/r/<instance-id>?p=c%2F<conversation-uuid>`
+  (`<instance-id>` resolves from `AGY_REMOTE_INSTANCE_ID`, the local `agy`
+  config hostname, or the machine hostname).
+- **OpenCode deep link:** `${OPENCODE_AGY_BRIDGE_OPENCODE_URL}/?session=<ses_id>`
+  (defaults to `https://opencode.ts.samuel-adekunle.software`).
+
+## CLI Usage
+
+```bash
+node ~/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge.mjs list
+node ~/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge.mjs read agy:<uuid>
+node ~/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge.mjs send opencode:<ses_id> "Delta: ready for review" --from agy:<uuid> --kind delta
+node ~/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge.mjs spawn --target agy:<uuid> "Run the focused test suite"
+```
+
+## OpenCode Native Tools
+
+The OpenCode plugin registers Code Mode tools under the `peer` namespace:
+`tools.peer.list`, `tools.peer.read`, `tools.peer.send`, and `tools.peer.spawn`.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `OPENCODE_AGY_BRIDGE_STATE_DIR` | `~/.local/state/opencode-agy-bridge` | State directory for the message log and lock file. |
+| `OPENCODE_AGY_BRIDGE_COOLDOWN_SECONDS` | `15` | Per-sender/target anti-loop cooldown (`0` disables). |
+| `OPENCODE_AGY_BRIDGE_OPENCODE_URL` | `OPENCODE_PUBLIC_URL` or `https://opencode.ts.samuel-adekunle.software` | Base URL used for clickable OpenCode session links. |
+| `AGY_REMOTE_INSTANCE_ID` | Local `agy` config hostname / hostname | Instance ID used for Antigravity deep links. |
+| `AGY_BIN` / `OPENCODE_BIN` | `agy` / `opencode` | Executable names for detached wakeups. |
+| `AGY_BRAIN_DIR` | `~/.gemini/antigravity-cli/brain` | Antigravity transcript directory for `read`. |
+| `ANTIGRAVITY_DAEMON_INFO_PATH` | `~/.gemini/antigravity-cli/daemon/cli-server.json` | Antigravity daemon discovery file. |
+| `OPENCODE_SERVICE_INFO_PATH` | `~/.local/state/opencode/service.json`, `~/.config/opencode/service.json` | OpenCode loopback service discovery. |
+
+## Guardrails
+
+- Message text is sanitized and capped at 400 characters.
+- Cooldown defaults to 15 seconds per sender-target direction.
+- `reply` requires an unanswered inbound `request` or `delta` (one reply per cycle).
+- Targets must exist and be unarchived.
+- Detached wakeups never pass `--dangerously-skip-permissions`.
+- In OpenCode, the bridge intercepts its own tools only; `read` strips tool
+  outputs and reasoning parts from OpenCode session history and reads only
+  `USER_INPUT` / `PLANNER_RESPONSE` text from Antigravity transcripts.
+
+## Development
+
+```bash
+bun install
+make check
+agy plugin validate . --strict --json
+```
+
+`make check` builds the zero-dependency Node ESM CLI bundle, runs strict
+TypeScript checks, Biome lint/format, and Bun unit tests.
+
+## License
+
+MIT

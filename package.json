@@ -1,0 +1,26 @@
+{
+  "name": "opencode-agy-bridge",
+  "version": "0.1.0",
+  "description": "Bidirectional peer bridge between Antigravity (agy) conversations and OpenCode V2 sessions: list, read, send, and spawn across harnesses with deep links and loop guardrails.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/samuel-adekunle/opencode-agy-bridge.git"
+  },
+  "exports": {
+    ".": "./src/opencode.ts"
+  },
+  "bin": {
+    "opencode-agy-bridge": "./hooks/opencode-agy-bridge.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.4.0",
+    "@types/bun": "^1.5.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.7"
+  }
+}

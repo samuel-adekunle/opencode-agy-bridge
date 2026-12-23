@@ -1,0 +1,113 @@
+import { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AgentKind, PeerRef } from "./types";
+
+export const DEFAULT_OPENCODE_PUBLIC_URL = "https://opencode.ts.samuel-adekunle.software";
+
+export const DEFAULT_AGY_CONFIG_PATH = path.join(os.homedir(), ".gemini", "config", "config.json");
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+export function asNumber(value: unknown): number {
+  const num = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+export function parsePeerTarget(raw: string): PeerRef | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.startsWith("agy:")) {
+    const sessionId = trimmed.slice(4).trim();
+    return sessionId ? { agent: "agy", sessionId } : null;
+  }
+  if (trimmed.startsWith("opencode:")) {
+    const sessionId = trimmed.slice(9).trim();
+    return sessionId ? { agent: "opencode", sessionId } : null;
+  }
+  if (trimmed.startsWith("ses_")) {
+    return { agent: "opencode", sessionId: trimmed };
+  }
+  return { agent: "agy", sessionId: trimmed };
+}
+
+export function formatPeerKey(agent: AgentKind, sessionId: string): string {
+  return `${agent}:${sessionId}`;
+}
+
+export function resolveAgyInstanceId(
+  env: NodeJS.ProcessEnv = process.env,
+  configPath: string = DEFAULT_AGY_CONFIG_PATH,
+): string {
+  const fromEnv =
+    env.AGY_REMOTE_INSTANCE_ID?.trim() || env.OPENCODE_AGY_BRIDGE_AGY_INSTANCE_ID?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  try {
+    const raw: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+    if (isRecord(raw) && isRecord(raw.userSettings)) {
+      const settings = raw.userSettings;
+      const configured =
+        asString(settings.cliRemoteControlHostname).trim() ||
+        asString(settings.remoteControlHostname).trim();
+      if (configured) {
+        return configured;
+      }
+    }
+  } catch {}
+  return os.hostname();
+}
+
+export function buildAgyLink(
+  conversationId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  configPath: string = DEFAULT_AGY_CONFIG_PATH,
+): string {
+  const instanceId = resolveAgyInstanceId(env, configPath);
+  return `https://antigravity.google.com/r/${encodeURIComponent(instanceId)}?p=c%2F${encodeURIComponent(conversationId)}`;
+}
+
+export function buildOpenCodeLink(sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
+  const base =
+    env.OPENCODE_AGY_BRIDGE_OPENCODE_URL?.trim() ||
+    env.OPENCODE_PUBLIC_URL?.trim() ||
+    DEFAULT_OPENCODE_PUBLIC_URL;
+  return `${base.replace(/\/+$/, "")}/?session=${encodeURIComponent(sessionId)}`;
+}
+
+export function sanitizeInline(raw: string): string {
+  let out = "";
+  const normalized = raw.replace(/\r\n?/g, "\n");
+  for (const ch of normalized) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === "\n" || ch === "\t") {
+      out += ch === "\t" ? " " : ch;
+    } else if (code <= 0x1f || code === 0x7f) {
+      out += " ";
+    } else {
+      out += ch;
+    }
+  }
+  return out
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  return `${text.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
