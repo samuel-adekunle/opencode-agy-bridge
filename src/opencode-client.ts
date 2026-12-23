@@ -162,7 +162,7 @@ export function normalizeOpenCodeSession(
     title: asString(rec.title).trim() || sessionId,
     runState: normalizeRunState(rec, options.active),
     archived,
-    link: buildOpenCodeLink(sessionId, env),
+    link: buildOpenCodeLink(sessionId, env, deps.opencodeUrl),
   };
   if (updatedAt) {
     summary.updatedAt = updatedAt;

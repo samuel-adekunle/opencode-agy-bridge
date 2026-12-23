@@ -28,7 +28,18 @@ export function createPeerBridgePlugin(overrides: PeerBridgePluginOptions = {}) 
   return Plugin.define({
     id: "opencode-agy-bridge",
     async setup(ctx) {
-      const baseDeps: PeerDeps = { ...overrides.deps };
+      const pluginOptions = (ctx.options ?? {}) as Readonly<Record<string, unknown>>;
+      const optionDeps: Partial<PeerDeps> = {};
+      if (typeof pluginOptions.opencodeUrl === "string" && pluginOptions.opencodeUrl.trim()) {
+        optionDeps.opencodeUrl = pluginOptions.opencodeUrl.trim();
+      }
+      if (typeof pluginOptions.agyInstanceId === "string" && pluginOptions.agyInstanceId.trim()) {
+        optionDeps.agyInstanceId = pluginOptions.agyInstanceId.trim();
+      }
+      if (ctx.location?.directory) {
+        optionDeps.cwd = ctx.location.directory;
+      }
+      const baseDeps: PeerDeps = { ...overrides.deps, ...optionDeps };
       const mergedDeps: PeerDeps = {
         ...baseDeps,
         deliver:
@@ -42,10 +53,17 @@ export function createPeerBridgePlugin(overrides: PeerBridgePluginOptions = {}) 
                 });
                 return { delivered: true, transport: "opencode-session-prompt" };
               } catch (err) {
+                const fallback = await deliverPeerMessage(
+                  { target: request.target, text: request.text },
+                  { ...baseDeps, deliver: undefined },
+                );
+                if (fallback.delivered) {
+                  return fallback;
+                }
                 return {
                   delivered: false,
                   transport: "opencode-session-prompt",
-                  detail: err instanceof Error ? err.message : String(err),
+                  detail: `${err instanceof Error ? err.message : String(err)}; ${fallback.detail ?? "fallback failed"}`,
                 };
               }
             }

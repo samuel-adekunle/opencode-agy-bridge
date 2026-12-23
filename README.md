@@ -42,8 +42,9 @@ UUIDs default to `agy`; bare `ses_*` IDs default to `opencode`).
 - **Antigravity deep link:** `https://antigravity.google.com/r/<instance-id>?p=c%2F<conversation-uuid>`
   (`<instance-id>` resolves from `AGY_REMOTE_INSTANCE_ID`, the local `agy`
   config hostname, or the machine hostname).
-- **OpenCode deep link:** `${OPENCODE_AGY_BRIDGE_OPENCODE_URL}/?session=<ses_id>`
-  (defaults to `https://opencode.ts.samuel-adekunle.software`).
+- **OpenCode deep link:** configured `opencodeUrl` base plus `?session=<ses_id>`
+  (set via `OPENCODE_AGY_BRIDGE_OPENCODE_URL`, the bridge config file, or plugin
+  options; falls back to `http://127.0.0.1:49374`).
 
 ## CLI Usage
 
@@ -65,8 +66,9 @@ The OpenCode plugin registers Code Mode tools under the `peer` namespace:
 | :--- | :--- | :--- |
 | `OPENCODE_AGY_BRIDGE_STATE_DIR` | `~/.local/state/opencode-agy-bridge` | State directory for the message log and lock file. |
 | `OPENCODE_AGY_BRIDGE_COOLDOWN_SECONDS` | `15` | Per-sender/target anti-loop cooldown (`0` disables). |
-| `OPENCODE_AGY_BRIDGE_OPENCODE_URL` | `OPENCODE_PUBLIC_URL` or `https://opencode.ts.samuel-adekunle.software` | Base URL used for clickable OpenCode session links. |
-| `AGY_REMOTE_INSTANCE_ID` | Local `agy` config hostname / hostname | Instance ID used for Antigravity deep links. |
+| `OPENCODE_AGY_BRIDGE_OPENCODE_URL` | Bridge config `opencodeUrl`, `OPENCODE_PUBLIC_URL`, or `http://127.0.0.1:49374` | Base URL used for clickable OpenCode session links. |
+| `OPENCODE_AGY_BRIDGE_CONFIG` | `~/.config/opencode-agy-bridge/config.json` | Optional JSON config with `opencodeUrl` and `agyInstanceId`. |
+| `AGY_REMOTE_INSTANCE_ID` | Bridge config `agyInstanceId`, local `agy` config hostname, or hostname | Instance ID used for Antigravity deep links. |
 | `AGY_BIN` / `OPENCODE_BIN` | `agy` / `opencode` | Executable names for detached wakeups. |
 | `AGY_BRAIN_DIR` | `~/.gemini/antigravity-cli/brain` | Antigravity transcript directory for `read`. |
 | `ANTIGRAVITY_DAEMON_INFO_PATH` | `~/.gemini/antigravity-cli/daemon/cli-server.json` | Antigravity daemon discovery file. |

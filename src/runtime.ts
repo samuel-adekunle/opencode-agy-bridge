@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DeliveryResult, SpawnResult } from "./types";
@@ -27,8 +28,11 @@ export interface PeerDeps {
   agyDaemonInfoPath?: string;
   agyBrainDir?: string;
   agyConfigPath?: string;
+  agyInstanceId?: string;
+  opencodeUrl?: string;
   opencodeServiceInfoPaths?: string[];
   stateDir?: string;
+  cwd?: string;
 }
 
 export function resolveEnv(deps: PeerDeps = {}): NodeJS.ProcessEnv {
@@ -47,14 +51,49 @@ export function defaultIsPidAlive(pid: number): boolean {
   }
 }
 
+export function resolveExecutable(command: string, env: NodeJS.ProcessEnv): string | null {
+  if (command.includes("/")) {
+    try {
+      const stat = statSync(command);
+      if (!stat.isFile()) {
+        return null;
+      }
+      accessSync(command, constants.X_OK);
+      return command;
+    } catch {
+      return null;
+    }
+  }
+  const pathValue = env.PATH ?? "";
+  for (const dir of pathValue.split(path.delimiter)) {
+    if (!dir) {
+      continue;
+    }
+    const candidate = path.join(dir, command);
+    try {
+      const stat = statSync(candidate);
+      if (!stat.isFile()) {
+        continue;
+      }
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  return null;
+}
+
 export function spawnDetached(
   command: string,
   args: string[],
   cwd?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): SpawnDetachedResult {
+  const resolved = resolveExecutable(command, env);
+  if (!resolved) {
+    return { ok: false, detail: `command not found or not executable: ${command}` };
+  }
   try {
-    const child = spawn(command, args, {
+    const child = spawn(resolved, args, {
       detached: true,
       stdio: "ignore",
       cwd,

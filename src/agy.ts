@@ -162,7 +162,7 @@ export function normalizeAgyConversation(
     title,
     runState: normalizeRunState(asString(state.runState)),
     archived,
-    link: buildAgyLink(sessionId, env, deps.agyConfigPath),
+    link: buildAgyLink(sessionId, env, deps.agyConfigPath, deps.agyInstanceId),
   };
   if (updatedAt) {
     summary.updatedAt = updatedAt;
@@ -252,7 +252,9 @@ export function extractAgyTranscriptMessages(transcriptPath: string): PeerReadMe
     const type = asString(parsed.type);
     const ts = asString(parsed.created_at) || undefined;
     if (type === "USER_INPUT") {
-      const text = sanitizeInline(asString(parsed.content) || asString(parsed.text));
+      const rawText = asString(parsed.content) || asString(parsed.text);
+      const inner = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(rawText);
+      const text = sanitizeInline(inner ? (inner[1] ?? "") : rawText);
       if (text) {
         messages.push({ role: "user", ...(ts ? { ts } : {}), text });
       }
@@ -266,16 +268,28 @@ export function extractAgyTranscriptMessages(transcriptPath: string): PeerReadMe
   return messages;
 }
 
+function validateBrainSessionId(sessionId: string): string {
+  const trimmed = sessionId.trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || trimmed.includes("..")) {
+    throw new Error(`Invalid agy conversation id: ${sessionId}`);
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    throw new Error(`Invalid agy conversation id: ${sessionId}`);
+  }
+  return trimmed;
+}
+
 export async function readAgyMessages(
   sessionId: string,
   options: { limit?: number; maxChars?: number } = {},
   deps: PeerDeps = {},
 ): Promise<{ messages: PeerReadMessage[]; total: number }> {
+  const safeSessionId = validateBrainSessionId(sessionId);
   const env = resolveEnv(deps);
   const brainDir = deps.agyBrainDir ?? defaultAgyBrainDir(env);
   const transcriptPath = path.join(
     brainDir,
-    sessionId,
+    safeSessionId,
     ".system_generated",
     "logs",
     "transcript.jsonl",

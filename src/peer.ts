@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   mkdirSync,
   openSync,
@@ -99,8 +100,9 @@ export function readState(statePath: string): BridgeState {
 
 export function writeState(statePath: string, state: BridgeState): void {
   mkdirSync(path.dirname(statePath), { recursive: true });
-  const tmp = `${statePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  const tmp = `${statePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  chmodSync(tmp, 0o600);
   renameSync(tmp, statePath);
 }
 
@@ -129,8 +131,22 @@ export async function withStateLock<T>(
       try {
         const stat = statSync(lockPath);
         if (Date.now() - stat.mtimeMs > staleMs) {
-          unlinkSync(lockPath);
-          continue;
+          const ownerRaw = readFileSync(lockPath, "utf8").trim();
+          const ownerPid = Number(ownerRaw);
+          if (Number.isInteger(ownerPid) && ownerPid > 0) {
+            try {
+              process.kill(ownerPid, 0);
+            } catch (killErr) {
+              if ((killErr as NodeJS.ErrnoException).code === "ESRCH") {
+                const stalePath = `${lockPath}.stale.${process.pid}.${Date.now()}`;
+                try {
+                  renameSync(lockPath, stalePath);
+                  unlinkSync(stalePath);
+                  continue;
+                } catch {}
+              }
+            }
+          }
         }
       } catch {
         continue;
@@ -180,8 +196,8 @@ function fallbackPeer(
     archived: false,
     link:
       ref.agent === "agy"
-        ? buildAgyLink(ref.sessionId, env, deps.agyConfigPath)
-        : buildOpenCodeLink(ref.sessionId, env),
+        ? buildAgyLink(ref.sessionId, env, deps.agyConfigPath, deps.agyInstanceId)
+        : buildOpenCodeLink(ref.sessionId, env, deps.opencodeUrl),
   };
   return peer;
 }
@@ -300,13 +316,11 @@ async function defaultDeliver(
     if (posted.delivered) {
       return { delivered: true, transport: "opencode-api" };
     }
-    const spawned = spawnFn(env.OPENCODE_BIN || "opencode", [
-      "run",
-      "--session",
-      request.target.sessionId,
-      "--auto",
-      request.text,
-    ]);
+    const spawned = spawnFn(
+      env.OPENCODE_BIN || "opencode",
+      ["run", "--session", request.target.sessionId, "--auto", request.text],
+      deps.cwd,
+    );
     if (spawned.ok) {
       return {
         delivered: true,
@@ -368,7 +382,7 @@ function resolveCallerRef(
   if (options.agent && options.sessionId) {
     return { agent: options.agent, sessionId: options.sessionId };
   }
-  const agyConv = env.AGY_CONVERSATION_ID?.trim();
+  const agyConv = env.ANTIGRAVITY_CONVERSATION_ID?.trim() || env.AGY_CONVERSATION_ID?.trim();
   if (agyConv) {
     return { agent: "agy", sessionId: agyConv };
   }
@@ -457,8 +471,9 @@ export async function handleSend(
     }
     const pairLog = state.messageLog.filter(
       (entry) =>
-        (entry.fromPeerKey === fromPeerKey && entry.toPeerKey === targetKey) ||
-        (entry.fromPeerKey === targetKey && entry.toPeerKey === fromPeerKey),
+        entry.kind !== "notify" &&
+        ((entry.fromPeerKey === fromPeerKey && entry.toPeerKey === targetKey) ||
+          (entry.fromPeerKey === targetKey && entry.toPeerKey === fromPeerKey)),
     );
     const latest = pairLog[pairLog.length - 1];
     if (typedKind === "reply") {
@@ -574,31 +589,34 @@ export async function handleSpawn(
     }
     const peer = resolved.peer ?? fallbackPeer(ref, deps, resolved.title);
     if (ref.agent === "opencode") {
-      const posted = await postOpenCodePrompt(ref.sessionId, text, deps);
-      if (posted.delivered) {
-        return {
-          ok: true,
-          peer,
-          spawned: true,
-          transport: "opencode-api",
-          link: peer.link,
-        };
+      if (!options.model && !options.mode) {
+        const posted = await postOpenCodePrompt(ref.sessionId, text, deps);
+        if (posted.delivered) {
+          return {
+            ok: true,
+            peer,
+            spawned: true,
+            transport: "opencode-api",
+            link: peer.link,
+          };
+        }
       }
-      const args = ["run", "--session", ref.sessionId, "--auto"];
+      const args = ["run", "--session", ref.sessionId];
       if (options.mode === "plan") {
         args.push("--agent", "plan");
+      } else {
+        args.push("--auto");
       }
       if (options.model) {
         args.push("--model", options.model);
       }
       args.push(safePromptArg(text));
-      const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args);
+      const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
       return {
         ok: true,
         peer,
         link: peer.link,
         ...resolveSpawnResult(spawned, "opencode-cli-detached"),
-        ...(spawned.ok && posted.detail ? { note: posted.detail } : {}),
       };
     }
     const args = [
@@ -642,9 +660,11 @@ export async function handleSpawn(
       note: "New agy conversation started in the background; call peer.list to retrieve its ID and link.",
     };
   }
-  const args = ["run", "--auto"];
+  const args = ["run"];
   if (options.mode === "plan") {
     args.push("--agent", "plan");
+  } else {
+    args.push("--auto");
   }
   if (options.title) {
     args.push("--title", options.title);
@@ -653,7 +673,7 @@ export async function handleSpawn(
     args.push("--model", options.model);
   }
   args.push(safePromptArg(text));
-  const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args);
+  const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
   return {
     ok: true,
     peer: null,

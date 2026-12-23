@@ -53,7 +53,7 @@ function parseIntFlag(raw: string, flag: string): number {
 }
 
 function looksLikePeerTarget(value: string): boolean {
-  return /^(agy:|opencode:)/.test(value) || /^ses_/.test(value);
+  return /^(agy:|opencode:)/.test(value) || /^ses_[A-Za-z0-9]+$/.test(value);
 }
 
 async function runCli(argv: string[]): Promise<number> {

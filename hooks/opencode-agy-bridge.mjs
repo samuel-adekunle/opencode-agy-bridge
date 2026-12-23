@@ -8,8 +8,28 @@ import path3 from "node:path";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-var DEFAULT_OPENCODE_PUBLIC_URL = "https://opencode.ts.samuel-adekunle.software";
 var DEFAULT_AGY_CONFIG_PATH = path.join(os.homedir(), ".gemini", "config", "config.json");
+var DEFAULT_BRIDGE_CONFIG_PATH = path.join(os.homedir(), ".config", "opencode-agy-bridge", "config.json");
+function readBridgeConfig(env = process.env, configPath = env.OPENCODE_AGY_BRIDGE_CONFIG?.trim() || DEFAULT_BRIDGE_CONFIG_PATH) {
+  try {
+    const raw = JSON.parse(readFileSync(configPath, "utf8"));
+    if (!isRecord(raw)) {
+      return {};
+    }
+    const config = {};
+    const opencodeUrl = asString(raw.opencodeUrl).trim();
+    const agyInstanceId = asString(raw.agyInstanceId).trim();
+    if (opencodeUrl) {
+      config.opencodeUrl = opencodeUrl;
+    }
+    if (agyInstanceId) {
+      config.agyInstanceId = agyInstanceId;
+    }
+    return config;
+  } catch {
+    return {};
+  }
+}
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -41,10 +61,18 @@ function parsePeerTarget(raw) {
 function formatPeerKey(agent, sessionId) {
   return `${agent}:${sessionId}`;
 }
-function resolveAgyInstanceId(env = process.env, configPath = DEFAULT_AGY_CONFIG_PATH) {
+function resolveAgyInstanceId(env = process.env, configPath = DEFAULT_AGY_CONFIG_PATH, explicitInstanceId) {
   const fromEnv = env.AGY_REMOTE_INSTANCE_ID?.trim() || env.OPENCODE_AGY_BRIDGE_AGY_INSTANCE_ID?.trim();
   if (fromEnv) {
     return fromEnv;
+  }
+  const fromExplicit = explicitInstanceId?.trim();
+  if (fromExplicit) {
+    return fromExplicit;
+  }
+  const fromBridgeConfig = readBridgeConfig(env, env.OPENCODE_AGY_BRIDGE_CONFIG?.trim());
+  if (fromBridgeConfig.agyInstanceId) {
+    return fromBridgeConfig.agyInstanceId;
   }
   try {
     const raw = JSON.parse(readFileSync(configPath, "utf8"));
@@ -58,12 +86,13 @@ function resolveAgyInstanceId(env = process.env, configPath = DEFAULT_AGY_CONFIG
   } catch {}
   return os.hostname();
 }
-function buildAgyLink(conversationId, env = process.env, configPath = DEFAULT_AGY_CONFIG_PATH) {
-  const instanceId = resolveAgyInstanceId(env, configPath);
+function buildAgyLink(conversationId, env = process.env, configPath = DEFAULT_AGY_CONFIG_PATH, explicitInstanceId) {
+  const instanceId = resolveAgyInstanceId(env, configPath, explicitInstanceId);
   return `https://antigravity.google.com/r/${encodeURIComponent(instanceId)}?p=c%2F${encodeURIComponent(conversationId)}`;
 }
-function buildOpenCodeLink(sessionId, env = process.env) {
-  const base = env.OPENCODE_AGY_BRIDGE_OPENCODE_URL?.trim() || env.OPENCODE_PUBLIC_URL?.trim() || DEFAULT_OPENCODE_PUBLIC_URL;
+function buildOpenCodeLink(sessionId, env = process.env, explicitBaseUrl) {
+  const config = readBridgeConfig(env, env.OPENCODE_AGY_BRIDGE_CONFIG?.trim());
+  const base = explicitBaseUrl?.trim() || env.OPENCODE_AGY_BRIDGE_OPENCODE_URL?.trim() || config.opencodeUrl || env.OPENCODE_PUBLIC_URL?.trim() || "http://127.0.0.1:49374";
   return `${base.replace(/\/+$/, "")}/?session=${encodeURIComponent(sessionId)}`;
 }
 function sanitizeInline(raw) {
@@ -96,6 +125,7 @@ function truncateText(text, maxChars) {
 
 // src/runtime.ts
 import { spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
 import os2 from "node:os";
 import path2 from "node:path";
 function resolveEnv(deps = {}) {
@@ -112,9 +142,43 @@ function defaultIsPidAlive(pid) {
     return false;
   }
 }
+function resolveExecutable(command, env) {
+  if (command.includes("/")) {
+    try {
+      const stat = statSync(command);
+      if (!stat.isFile()) {
+        return null;
+      }
+      accessSync(command, constants.X_OK);
+      return command;
+    } catch {
+      return null;
+    }
+  }
+  const pathValue = env.PATH ?? "";
+  for (const dir of pathValue.split(path2.delimiter)) {
+    if (!dir) {
+      continue;
+    }
+    const candidate = path2.join(dir, command);
+    try {
+      const stat = statSync(candidate);
+      if (!stat.isFile()) {
+        continue;
+      }
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  return null;
+}
 function spawnDetached(command, args, cwd, env = process.env) {
+  const resolved = resolveExecutable(command, env);
+  if (!resolved) {
+    return { ok: false, detail: `command not found or not executable: ${command}` };
+  }
   try {
-    const child = spawn(command, args, {
+    const child = spawn(resolved, args, {
       detached: true,
       stdio: "ignore",
       cwd,
@@ -307,7 +371,7 @@ function normalizeAgyConversation(raw, deps = {}) {
     title,
     runState: normalizeRunState(asString(state.runState)),
     archived,
-    link: buildAgyLink(sessionId, env, deps.agyConfigPath)
+    link: buildAgyLink(sessionId, env, deps.agyConfigPath, deps.agyInstanceId)
   };
   if (updatedAt) {
     summary.updatedAt = updatedAt;
@@ -380,7 +444,9 @@ function extractAgyTranscriptMessages(transcriptPath) {
     const type = asString(parsed.type);
     const ts = asString(parsed.created_at) || undefined;
     if (type === "USER_INPUT") {
-      const text = sanitizeInline(asString(parsed.content) || asString(parsed.text));
+      const rawText = asString(parsed.content) || asString(parsed.text);
+      const inner = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(rawText);
+      const text = sanitizeInline(inner ? inner[1] ?? "" : rawText);
       if (text) {
         messages.push({ role: "user", ...ts ? { ts } : {}, text });
       }
@@ -393,10 +459,21 @@ function extractAgyTranscriptMessages(transcriptPath) {
   }
   return messages;
 }
+function validateBrainSessionId(sessionId) {
+  const trimmed = sessionId.trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || trimmed.includes("..")) {
+    throw new Error(`Invalid agy conversation id: ${sessionId}`);
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    throw new Error(`Invalid agy conversation id: ${sessionId}`);
+  }
+  return trimmed;
+}
 async function readAgyMessages(sessionId, options = {}, deps = {}) {
+  const safeSessionId = validateBrainSessionId(sessionId);
   const env = resolveEnv(deps);
   const brainDir = deps.agyBrainDir ?? defaultAgyBrainDir(env);
-  const transcriptPath = path3.join(brainDir, sessionId, ".system_generated", "logs", "transcript.jsonl");
+  const transcriptPath = path3.join(brainDir, safeSessionId, ".system_generated", "logs", "transcript.jsonl");
   const all = extractAgyTranscriptMessages(transcriptPath);
   const limit = Math.max(1, Math.min(options.limit ?? 10, 50));
   const maxChars = Math.max(50, Math.min(options.maxChars ?? 800, 4000));
@@ -542,7 +619,7 @@ function normalizeOpenCodeSession(raw, options = {}, deps = {}) {
     title: asString(rec.title).trim() || sessionId,
     runState: normalizeRunState2(rec, options.active),
     archived,
-    link: buildOpenCodeLink(sessionId, env)
+    link: buildOpenCodeLink(sessionId, env, deps.opencodeUrl)
   };
   if (updatedAt) {
     summary.updatedAt = updatedAt;
@@ -738,12 +815,13 @@ async function postOpenCodePrompt(sessionId, text, deps = {}) {
 
 // src/peer.ts
 import {
+  chmodSync,
   closeSync,
   mkdirSync,
   openSync,
   readFileSync as readFileSync4,
   renameSync,
-  statSync,
+  statSync as statSync2,
   unlinkSync,
   writeFileSync
 } from "node:fs";
@@ -784,9 +862,10 @@ function readState(statePath) {
 }
 function writeState(statePath, state) {
   mkdirSync(path4.dirname(statePath), { recursive: true });
-  const tmp = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${statePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(state, null, 2)}
-`, "utf8");
+`, { encoding: "utf8", mode: 384 });
+  chmodSync(tmp, 384);
   renameSync(tmp, statePath);
 }
 function sleep(ms) {
@@ -808,10 +887,24 @@ async function withStateLock(lockPath, fn, options = {}) {
         throw err;
       }
       try {
-        const stat = statSync(lockPath);
+        const stat = statSync2(lockPath);
         if (Date.now() - stat.mtimeMs > staleMs) {
-          unlinkSync(lockPath);
-          continue;
+          const ownerRaw = readFileSync4(lockPath, "utf8").trim();
+          const ownerPid = Number(ownerRaw);
+          if (Number.isInteger(ownerPid) && ownerPid > 0) {
+            try {
+              process.kill(ownerPid, 0);
+            } catch (killErr) {
+              if (killErr.code === "ESRCH") {
+                const stalePath = `${lockPath}.stale.${process.pid}.${Date.now()}`;
+                try {
+                  renameSync(lockPath, stalePath);
+                  unlinkSync(stalePath);
+                  continue;
+                } catch {}
+              }
+            }
+          }
         }
       } catch {
         continue;
@@ -853,7 +946,7 @@ function fallbackPeer(ref, deps, title) {
     title: title || ref.sessionId,
     runState: "",
     archived: false,
-    link: ref.agent === "agy" ? buildAgyLink(ref.sessionId, env, deps.agyConfigPath) : buildOpenCodeLink(ref.sessionId, env)
+    link: ref.agent === "agy" ? buildAgyLink(ref.sessionId, env, deps.agyConfigPath, deps.agyInstanceId) : buildOpenCodeLink(ref.sessionId, env, deps.opencodeUrl)
   };
   return peer;
 }
@@ -937,13 +1030,7 @@ async function defaultDeliver(request, deps) {
     if (posted.delivered) {
       return { delivered: true, transport: "opencode-api" };
     }
-    const spawned2 = spawnFn(env.OPENCODE_BIN || "opencode", [
-      "run",
-      "--session",
-      request.target.sessionId,
-      "--auto",
-      request.text
-    ]);
+    const spawned2 = spawnFn(env.OPENCODE_BIN || "opencode", ["run", "--session", request.target.sessionId, "--auto", request.text], deps.cwd);
     if (spawned2.ok) {
       return {
         delivered: true,
@@ -982,7 +1069,7 @@ function resolveCallerRef(options, env) {
   if (options.agent && options.sessionId) {
     return { agent: options.agent, sessionId: options.sessionId };
   }
-  const agyConv = env.AGY_CONVERSATION_ID?.trim();
+  const agyConv = env.ANTIGRAVITY_CONVERSATION_ID?.trim() || env.AGY_CONVERSATION_ID?.trim();
   if (agyConv) {
     return { agent: "agy", sessionId: agyConv };
   }
@@ -1043,7 +1130,7 @@ async function handleSend(options, deps = {}) {
         throw new Error(`Message rate limit: wait ${waitSec}s before messaging '${targetKey}' again.`);
       }
     }
-    const pairLog = state.messageLog.filter((entry2) => entry2.fromPeerKey === fromPeerKey && entry2.toPeerKey === targetKey || entry2.fromPeerKey === targetKey && entry2.toPeerKey === fromPeerKey);
+    const pairLog = state.messageLog.filter((entry2) => entry2.kind !== "notify" && (entry2.fromPeerKey === fromPeerKey && entry2.toPeerKey === targetKey || entry2.fromPeerKey === targetKey && entry2.toPeerKey === fromPeerKey));
     const latest = pairLog[pairLog.length - 1];
     if (typedKind === "reply") {
       if (!latest || latest.fromPeerKey !== targetKey || latest.kind === "reply") {
@@ -1133,31 +1220,34 @@ async function handleSpawn(options, deps = {}) {
     }
     const peer = resolved.peer ?? fallbackPeer(ref, deps, resolved.title);
     if (ref.agent === "opencode") {
-      const posted = await postOpenCodePrompt(ref.sessionId, text, deps);
-      if (posted.delivered) {
-        return {
-          ok: true,
-          peer,
-          spawned: true,
-          transport: "opencode-api",
-          link: peer.link
-        };
+      if (!options.model && !options.mode) {
+        const posted = await postOpenCodePrompt(ref.sessionId, text, deps);
+        if (posted.delivered) {
+          return {
+            ok: true,
+            peer,
+            spawned: true,
+            transport: "opencode-api",
+            link: peer.link
+          };
+        }
       }
-      const args3 = ["run", "--session", ref.sessionId, "--auto"];
+      const args3 = ["run", "--session", ref.sessionId];
       if (options.mode === "plan") {
         args3.push("--agent", "plan");
+      } else {
+        args3.push("--auto");
       }
       if (options.model) {
         args3.push("--model", options.model);
       }
       args3.push(safePromptArg(text));
-      const spawned3 = spawnFn(env.OPENCODE_BIN || "opencode", args3);
+      const spawned3 = spawnFn(env.OPENCODE_BIN || "opencode", args3, deps.cwd);
       return {
         ok: true,
         peer,
         link: peer.link,
-        ...resolveSpawnResult(spawned3, "opencode-cli-detached"),
-        ...spawned3.ok && posted.detail ? { note: posted.detail } : {}
+        ...resolveSpawnResult(spawned3, "opencode-cli-detached")
       };
     }
     const args2 = [
@@ -1200,9 +1290,11 @@ async function handleSpawn(options, deps = {}) {
       note: "New agy conversation started in the background; call peer.list to retrieve its ID and link."
     };
   }
-  const args = ["run", "--auto"];
+  const args = ["run"];
   if (options.mode === "plan") {
     args.push("--agent", "plan");
+  } else {
+    args.push("--auto");
   }
   if (options.title) {
     args.push("--title", options.title);
@@ -1211,7 +1303,7 @@ async function handleSpawn(options, deps = {}) {
     args.push("--model", options.model);
   }
   args.push(safePromptArg(text));
-  const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args);
+  const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
   return {
     ok: true,
     peer: null,
@@ -1261,7 +1353,7 @@ function parseIntFlag(raw, flag) {
   return num;
 }
 function looksLikePeerTarget(value) {
-  return /^(agy:|opencode:)/.test(value) || /^ses_/.test(value);
+  return /^(agy:|opencode:)/.test(value) || /^ses_[A-Za-z0-9]+$/.test(value);
 }
 async function runCli(argv) {
   const cmd = argv[0] ?? "--help";
