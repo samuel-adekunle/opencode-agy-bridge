@@ -172,24 +172,38 @@ function resolveExecutable(command, env) {
   }
   return null;
 }
-function spawnDetached(command, args, cwd, env = process.env) {
+async function spawnDetached(command, args, cwd, env = process.env) {
   const resolved = resolveExecutable(command, env);
   if (!resolved) {
     return { ok: false, detail: `command not found or not executable: ${command}` };
   }
-  try {
-    const child = spawn(resolved, args, {
-      detached: true,
-      stdio: "ignore",
-      cwd,
-      env
-    });
-    child.on("error", () => {});
-    child.unref();
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
-  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(result);
+    };
+    try {
+      const child = spawn(resolved, args, {
+        detached: true,
+        stdio: "ignore",
+        cwd,
+        env
+      });
+      child.once("error", (err) => {
+        finish({ ok: false, detail: err instanceof Error ? err.message : String(err) });
+      });
+      child.once("spawn", () => {
+        child.unref();
+        finish({ ok: true });
+      });
+    } catch (err) {
+      finish({ ok: false, detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
 }
 function resolveSpawnDetached(deps = {}) {
   if (deps.spawnDetached) {
@@ -1030,7 +1044,7 @@ async function defaultDeliver(request, deps) {
     if (posted.delivered) {
       return { delivered: true, transport: "opencode-api" };
     }
-    const spawned2 = spawnFn(env.OPENCODE_BIN || "opencode", ["run", "--session", request.target.sessionId, "--auto", request.text], deps.cwd);
+    const spawned2 = await spawnFn(env.OPENCODE_BIN || "opencode", ["run", "--session", request.target.sessionId, "--auto", request.text], deps.cwd);
     if (spawned2.ok) {
       return {
         delivered: true,
@@ -1044,7 +1058,7 @@ async function defaultDeliver(request, deps) {
       detail: posted.detail ?? spawned2.detail ?? "OpenCode delivery failed"
     };
   }
-  const spawned = spawnFn(env.AGY_BIN || "agy", [
+  const spawned = await spawnFn(env.AGY_BIN || "agy", [
     "--conversation",
     request.target.sessionId,
     "--disable-slash-commands",
@@ -1242,9 +1256,9 @@ async function handleSpawn(options, deps = {}) {
         args3.push("--model", options.model);
       }
       args3.push(safePromptArg(text));
-      const spawned3 = spawnFn(env.OPENCODE_BIN || "opencode", args3, deps.cwd);
+      const spawned3 = await spawnFn(env.OPENCODE_BIN || "opencode", args3, deps.cwd);
       return {
-        ok: true,
+        ok: spawned3.ok,
         peer,
         link: peer.link,
         ...resolveSpawnResult(spawned3, "opencode-cli-detached")
@@ -1264,9 +1278,9 @@ async function handleSpawn(options, deps = {}) {
       args2.push("--model", options.model);
     }
     args2.push("-p", safePromptArg(text));
-    const spawned2 = spawnFn(env.AGY_BIN || "agy", args2);
+    const spawned2 = await spawnFn(env.AGY_BIN || "agy", args2);
     return {
-      ok: true,
+      ok: spawned2.ok,
       peer,
       link: peer.link,
       ...resolveSpawnResult(spawned2, "agy-cli-detached")
@@ -1282,12 +1296,14 @@ async function handleSpawn(options, deps = {}) {
       args2.push("--model", options.model);
     }
     args2.push("-p", safePromptArg(text));
-    const spawned2 = spawnFn(env.AGY_BIN || "agy", args2);
+    const spawned2 = await spawnFn(env.AGY_BIN || "agy", args2);
     return {
-      ok: true,
+      ok: spawned2.ok,
       peer: null,
       ...resolveSpawnResult(spawned2, "agy-cli-detached"),
-      note: "New agy conversation started in the background; call peer.list to retrieve its ID and link."
+      ...spawned2.ok ? {
+        note: "New agy conversation started in the background; call peer.list to retrieve its ID and link."
+      } : {}
     };
   }
   const args = ["run"];
@@ -1303,12 +1319,14 @@ async function handleSpawn(options, deps = {}) {
     args.push("--model", options.model);
   }
   args.push(safePromptArg(text));
-  const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
+  const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
   return {
-    ok: true,
+    ok: spawned.ok,
     peer: null,
     ...resolveSpawnResult(spawned, "opencode-cli-detached"),
-    note: "New OpenCode session started in the background; call peer.list to retrieve its session ID and link."
+    ...spawned.ok ? {
+      note: "New OpenCode session started in the background; call peer.list to retrieve its session ID and link."
+    } : {}
   };
 }
 

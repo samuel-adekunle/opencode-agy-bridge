@@ -13,7 +13,11 @@ export interface PeerDeps {
   env?: NodeJS.ProcessEnv;
   fetchFn?: typeof fetch;
   nowMs?: () => number;
-  spawnDetached?: (command: string, args: string[], cwd?: string) => SpawnDetachedResult;
+  spawnDetached?: (
+    command: string,
+    args: string[],
+    cwd?: string,
+  ) => SpawnDetachedResult | Promise<SpawnDetachedResult>;
   deliver?: (request: {
     target: { agent: "agy" | "opencode"; sessionId: string };
     text: string;
@@ -82,29 +86,43 @@ export function resolveExecutable(command: string, env: NodeJS.ProcessEnv): stri
   return null;
 }
 
-export function spawnDetached(
+export async function spawnDetached(
   command: string,
   args: string[],
   cwd?: string,
   env: NodeJS.ProcessEnv = process.env,
-): SpawnDetachedResult {
+): Promise<SpawnDetachedResult> {
   const resolved = resolveExecutable(command, env);
   if (!resolved) {
     return { ok: false, detail: `command not found or not executable: ${command}` };
   }
-  try {
-    const child = spawn(resolved, args, {
-      detached: true,
-      stdio: "ignore",
-      cwd,
-      env,
-    });
-    child.on("error", () => {});
-    child.unref();
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
-  }
+  return new Promise<SpawnDetachedResult>((resolve) => {
+    let settled = false;
+    const finish = (result: SpawnDetachedResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(result);
+    };
+    try {
+      const child = spawn(resolved, args, {
+        detached: true,
+        stdio: "ignore",
+        cwd,
+        env,
+      });
+      child.once("error", (err) => {
+        finish({ ok: false, detail: err instanceof Error ? err.message : String(err) });
+      });
+      child.once("spawn", () => {
+        child.unref();
+        finish({ ok: true });
+      });
+    } catch (err) {
+      finish({ ok: false, detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
 }
 
 export function resolveSpawnDetached(deps: PeerDeps = {}): NonNullable<PeerDeps["spawnDetached"]> {

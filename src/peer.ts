@@ -316,7 +316,7 @@ async function defaultDeliver(
     if (posted.delivered) {
       return { delivered: true, transport: "opencode-api" };
     }
-    const spawned = spawnFn(
+    const spawned = await spawnFn(
       env.OPENCODE_BIN || "opencode",
       ["run", "--session", request.target.sessionId, "--auto", request.text],
       deps.cwd,
@@ -334,7 +334,7 @@ async function defaultDeliver(
       detail: posted.detail ?? spawned.detail ?? "OpenCode delivery failed",
     };
   }
-  const spawned = spawnFn(env.AGY_BIN || "agy", [
+  const spawned = await spawnFn(env.AGY_BIN || "agy", [
     "--conversation",
     request.target.sessionId,
     "--disable-slash-commands",
@@ -611,9 +611,9 @@ export async function handleSpawn(
         args.push("--model", options.model);
       }
       args.push(safePromptArg(text));
-      const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
+      const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
       return {
-        ok: true,
+        ok: spawned.ok,
         peer,
         link: peer.link,
         ...resolveSpawnResult(spawned, "opencode-cli-detached"),
@@ -633,9 +633,9 @@ export async function handleSpawn(
       args.push("--model", options.model);
     }
     args.push("-p", safePromptArg(text));
-    const spawned = spawnFn(env.AGY_BIN || "agy", args);
+    const spawned = await spawnFn(env.AGY_BIN || "agy", args);
     return {
-      ok: true,
+      ok: spawned.ok,
       peer,
       link: peer.link,
       ...resolveSpawnResult(spawned, "agy-cli-detached"),
@@ -652,12 +652,16 @@ export async function handleSpawn(
       args.push("--model", options.model);
     }
     args.push("-p", safePromptArg(text));
-    const spawned = spawnFn(env.AGY_BIN || "agy", args);
+    const spawned = await spawnFn(env.AGY_BIN || "agy", args);
     return {
-      ok: true,
+      ok: spawned.ok,
       peer: null,
       ...resolveSpawnResult(spawned, "agy-cli-detached"),
-      note: "New agy conversation started in the background; call peer.list to retrieve its ID and link.",
+      ...(spawned.ok
+        ? {
+            note: "New agy conversation started in the background; call peer.list to retrieve its ID and link.",
+          }
+        : {}),
     };
   }
   const args = ["run"];
@@ -673,11 +677,15 @@ export async function handleSpawn(
     args.push("--model", options.model);
   }
   args.push(safePromptArg(text));
-  const spawned = spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
+  const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
   return {
-    ok: true,
+    ok: spawned.ok,
     peer: null,
     ...resolveSpawnResult(spawned, "opencode-cli-detached"),
-    note: "New OpenCode session started in the background; call peer.list to retrieve its session ID and link.",
+    ...(spawned.ok
+      ? {
+          note: "New OpenCode session started in the background; call peer.list to retrieve its session ID and link.",
+        }
+      : {}),
   };
 }

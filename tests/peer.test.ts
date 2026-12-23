@@ -18,6 +18,7 @@ import {
   statePaths,
 } from "../src/peer";
 import type { PeerDeps } from "../src/runtime";
+import { spawnDetached } from "../src/runtime";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -48,9 +49,17 @@ describe("links and peer targets", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "bridge-cfg-"));
     try {
       const cfg = path.join(dir, "config.json");
+      const missingBridgeCfg = path.join(dir, "missing-bridge.json");
       writeFileSync(cfg, JSON.stringify({ userSettings: { cliRemoteControlHostname: "inst-a" } }));
-      expect(resolveAgyInstanceId({}, cfg)).toBe("inst-a");
-      expect(resolveAgyInstanceId({ AGY_REMOTE_INSTANCE_ID: "override" }, cfg)).toBe("override");
+      expect(resolveAgyInstanceId({ OPENCODE_AGY_BRIDGE_CONFIG: missingBridgeCfg }, cfg)).toBe(
+        "inst-a",
+      );
+      expect(
+        resolveAgyInstanceId(
+          { AGY_REMOTE_INSTANCE_ID: "override", OPENCODE_AGY_BRIDGE_CONFIG: missingBridgeCfg },
+          cfg,
+        ),
+      ).toBe("override");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -351,5 +360,23 @@ describe("peer bridge core", () => {
     expect(calls[1]?.args).toContain("--title");
 
     await expect(handleSpawn({ text: "bad", mode: "nope" }, deps)).rejects.toThrow("Invalid mode");
+
+    const failDeps: PeerDeps = {
+      env,
+      resolvePeer,
+      nowMs: () => nowMs,
+      spawnDetached: async () => ({ ok: false, detail: "spawn E2BIG" }),
+    };
+    const failRes = await handleSpawn({ agent: "opencode", text: "too large" }, failDeps);
+    expect(failRes.ok).toBe(false);
+    expect(failRes.spawned).toBe(false);
+    expect(failRes.detail).toBe("spawn E2BIG");
+    expect(failRes.note).toBeUndefined();
+  });
+
+  test("spawnDetached surfaces async spawn errors instead of returning ok", async () => {
+    const res = await spawnDetached(process.execPath, ["-e", ""], "/nonexistent-bridge-cwd-check");
+    expect(res.ok).toBe(false);
+    expect(res.detail).toBeTruthy();
   });
 });

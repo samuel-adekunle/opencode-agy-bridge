@@ -85,7 +85,7 @@ export interface PeerSendResult {
 }
 
 export interface PeerSpawnResult {
-  ok: true;
+  ok: boolean;
   peer: PeerSummary | null;
   spawned: boolean;
   transport: string;
