@@ -39,7 +39,7 @@ node ~/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge.mjs 
 Peers are addressed as `agy:<conversation-uuid>` or `opencode:<ses_id>` (bare
 UUIDs default to `agy`; bare `ses_*` IDs default to `opencode`).
 
-- **Antigravity deep link:** `https://antigravity.google.com/r/<instance-id>?p=c%2F<conversation-uuid>`
+- **Antigravity deep link:** `https://antigravity.google.com/remote/r/<instance-id>/c/<conversation-uuid>` (use the Remote Control v2 instance ID from `antigravity.google.com/remote`, not the display hostname)
   (`<instance-id>` resolves from `AGY_REMOTE_INSTANCE_ID`, the local `agy`
   config hostname, or the machine hostname).
 - **OpenCode deep link:** configured `opencodeUrl` base plus `?session=<ses_id>`

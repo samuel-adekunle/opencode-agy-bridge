@@ -40,8 +40,8 @@ describe("links and peer targets", () => {
   });
 
   test("buildAgyLink uses AGY_REMOTE_INSTANCE_ID", () => {
-    expect(buildAgyLink("conv-1", { AGY_REMOTE_INSTANCE_ID: "sam-dell-cli" })).toBe(
-      "https://antigravity.google.com/r/sam-dell-cli?p=c%2Fconv-1",
+    expect(buildAgyLink("conv-1", { AGY_REMOTE_INSTANCE_ID: "inst-123-v2" })).toBe(
+      "https://antigravity.google.com/remote/r/inst-123-v2/c/conv-1",
     );
   });
 
@@ -126,7 +126,7 @@ describe("agy daemon and transcript", () => {
     expect(res.ok).toBe(true);
     expect(res.peers.map((p) => p.sessionId)).toEqual(["c3", "c1"]);
     expect(res.peers[1]?.runState).toBe("running");
-    expect(res.peers[1]?.link).toBe("https://antigravity.google.com/r/inst?p=c%2Fc1");
+    expect(res.peers[1]?.link).toBe("https://antigravity.google.com/remote/r/inst/c/c1");
   });
 
   test("findAgyTranscriptMessages extracts only user/planner text", () => {
@@ -219,7 +219,7 @@ describe("peer bridge core", () => {
     expect(res.ok).toBe(true);
     expect(res.sources).toEqual({ agy: { ok: true }, opencode: { ok: true } });
     expect(res.peers.map((p) => p.peerKey)).toEqual(["agy:c1", "opencode:ses_1"]);
-    expect(res.peers[0]?.link).toBe("https://antigravity.google.com/r/inst?p=c%2Fc1");
+    expect(res.peers[0]?.link).toBe("https://antigravity.google.com/remote/r/inst/c/c1");
     expect(res.peers[1]?.link).toBe("https://oc.example/?session=ses_1");
     expect(res.peers[1]?.runState).toBe("running");
   });
@@ -242,7 +242,7 @@ describe("peer bridge core", () => {
     expect(res.messages.length).toBe(2);
     expect(res.messages[0]?.text.endsWith("…")).toBe(true);
     expect(res.messages[1]?.text).toBe("answer");
-    expect(res.link).toBe("https://antigravity.google.com/r/inst?p=c%2Fc1");
+    expect(res.link).toBe("https://antigravity.google.com/remote/r/inst/c/c1");
   });
 
   test("handleRead reads OpenCode messages and strips reasoning/tool parts", async () => {

@@ -35,7 +35,7 @@ node "$HOME/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge
 
 ## Deep Links
 
-- **Antigravity conversations:** `https://antigravity.google.com/r/<instance-id>?p=c%2F<conversation-uuid>`
+- **Antigravity conversations:** `https://antigravity.google.com/remote/r/<instance-id>/c/<conversation-uuid>` (use the Remote Control v2 instance ID from `antigravity.google.com/remote`, not the display hostname)
   (`<instance-id>` resolves from `AGY_REMOTE_INSTANCE_ID`, the local `agy`
   config hostname, or the machine hostname).
 - **OpenCode sessions:** `${OPENCODE_AGY_BRIDGE_OPENCODE_URL}/?session=<ses_id>`.

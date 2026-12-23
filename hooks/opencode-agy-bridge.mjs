@@ -88,7 +88,7 @@ function resolveAgyInstanceId(env = process.env, configPath = DEFAULT_AGY_CONFIG
 }
 function buildAgyLink(conversationId, env = process.env, configPath = DEFAULT_AGY_CONFIG_PATH, explicitInstanceId) {
   const instanceId = resolveAgyInstanceId(env, configPath, explicitInstanceId);
-  return `https://antigravity.google.com/r/${encodeURIComponent(instanceId)}?p=c%2F${encodeURIComponent(conversationId)}`;
+  return `https://antigravity.google.com/remote/r/${encodeURIComponent(instanceId)}/c/${encodeURIComponent(conversationId)}`;
 }
 function buildOpenCodeLink(sessionId, env = process.env, explicitBaseUrl) {
   const config = readBridgeConfig(env, env.OPENCODE_AGY_BRIDGE_CONFIG?.trim());

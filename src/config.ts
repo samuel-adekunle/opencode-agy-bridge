@@ -117,7 +117,7 @@ export function buildAgyLink(
   explicitInstanceId?: string,
 ): string {
   const instanceId = resolveAgyInstanceId(env, configPath, explicitInstanceId);
-  return `https://antigravity.google.com/r/${encodeURIComponent(instanceId)}?p=c%2F${encodeURIComponent(conversationId)}`;
+  return `https://antigravity.google.com/remote/r/${encodeURIComponent(instanceId)}/c/${encodeURIComponent(conversationId)}`;
 }
 
 export function buildOpenCodeLink(
