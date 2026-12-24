@@ -80,6 +80,12 @@ The OpenCode plugin registers Code Mode tools under the `peer` namespace:
 - Cooldown defaults to 15 seconds per sender-target direction.
 - `reply` requires an unanswered inbound `request` or `delta` (one reply per cycle).
 - Targets must exist and be unarchived.
+- Messages to existing Antigravity conversations are delivered through the
+  running `agy` loopback daemon (`SendUserCascadeMessage`) with the
+  conversation's active `cascadeConfig`, so peer messages land on the live
+  Web/Mobile UI trajectory without changing the active model. Delivery fails
+  closed when the daemon is unavailable instead of spawning a detached headless
+  CLI branch.
 - Detached wakeups never pass `--dangerously-skip-permissions`.
 - In OpenCode, the bridge intercepts its own tools only; `read` strips tool
   outputs and reasoning parts from OpenCode session history and reads only

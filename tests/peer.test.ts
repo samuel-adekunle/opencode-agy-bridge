@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { extractAgyTranscriptMessages, listAgyPeers, resolveAgyDaemonEndpoint } from "../src/agy";
+import {
+  extractAgyTranscriptMessages,
+  extractLatestAgyTranscriptModel,
+  listAgyPeers,
+  resolveAgyDaemonEndpoint,
+  sendAgyMessage,
+} from "../src/agy";
 import {
   buildAgyLink,
   buildOpenCodeLink,
@@ -86,12 +92,29 @@ describe("agy daemon and transcript", () => {
   test("resolveAgyDaemonEndpoint reads cli-server.json and checks pid", () => {
     const info = path.join(dir, "cli-server.json");
     writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
-    expect(resolveAgyDaemonEndpoint({ agyDaemonInfoPath: info })).toEqual({
+    expect(resolveAgyDaemonEndpoint({ env: {}, agyDaemonInfoPath: info })).toEqual({
       baseUrl: "http://127.0.0.1:43123",
       token: "tok",
     });
     writeFileSync(info, JSON.stringify({ pid: 999999999, port: 43123, csrfToken: "tok" }));
-    expect(resolveAgyDaemonEndpoint({ agyDaemonInfoPath: info })).toBeNull();
+    expect(resolveAgyDaemonEndpoint({ env: {}, agyDaemonInfoPath: info })).toBeNull();
+    expect(
+      resolveAgyDaemonEndpoint({
+        env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9999", ANTIGRAVITY_CSRF_TOKEN: "stale" },
+        agyDaemonInfoPath: info,
+      }),
+    ).toEqual({ baseUrl: "http://127.0.0.1:9999", token: "stale" });
+  });
+
+  test("resolveAgyDaemonEndpoint prefers live daemon info over stale env", () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "fresh" }));
+    expect(
+      resolveAgyDaemonEndpoint({
+        env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:45747", ANTIGRAVITY_CSRF_TOKEN: "stale" },
+        agyDaemonInfoPath: info,
+      }),
+    ).toEqual({ baseUrl: "http://127.0.0.1:43123", token: "fresh" });
   });
 
   test("listAgyPeers normalizes, filters archived, and sorts", async () => {
@@ -127,6 +150,106 @@ describe("agy daemon and transcript", () => {
     expect(res.peers.map((p) => p.sessionId)).toEqual(["c3", "c1"]);
     expect(res.peers[1]?.runState).toBe("running");
     expect(res.peers[1]?.link).toBe("https://antigravity.google.com/remote/r/inst/c/c1");
+  });
+
+  test("sendAgyMessage posts to daemon RPC with active cascadeConfig", async () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    const requests: Array<{ url: string; body: unknown }> = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      requests.push({ url, body });
+      if (url.endsWith("/GetCascadeTrajectoryExecutorMetadatas")) {
+        return jsonResponse({
+          executorMetadata: [
+            { cascadeConfig: { plannerConfig: { modelName: "gemini-4-neon-medium" } } },
+            { cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } } },
+          ],
+        });
+      }
+      if (url.endsWith("/SendUserCascadeMessage")) {
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    }) as unknown as typeof fetch;
+    const res = await sendAgyMessage("c1", "peer text", {
+      env: {},
+      agyDaemonInfoPath: info,
+      fetchFn,
+    });
+    expect(res).toEqual({ delivered: true });
+    expect(requests.length).toBe(2);
+    expect(requests[0]?.url).toContain("/GetCascadeTrajectoryExecutorMetadatas");
+    expect(requests[0]?.body).toEqual({ cascadeId: "c1" });
+    expect(requests[1]?.url).toContain("/SendUserCascadeMessage");
+    expect(requests[1]?.body).toEqual({
+      cascadeId: "c1",
+      items: [{ text: "peer text" }],
+      cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } },
+    });
+  });
+
+  test("sendAgyMessage falls back to transcript model and fails closed on daemon errors", async () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    const brain = path.join(dir, "brain");
+    const transcript = path.join(brain, "c2", ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(path.dirname(transcript), { recursive: true });
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-helium-medium", content: "old" }),
+        JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-medium", content: "new" }),
+      ].join("\n"),
+    );
+    expect(extractLatestAgyTranscriptModel(transcript)).toBe("gemini-4-neon-medium");
+    const bodies: unknown[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/GetCascadeTrajectoryExecutorMetadatas")) {
+        return jsonResponse({ executorMetadata: [] });
+      }
+      if (url.endsWith("/SendUserCascadeMessage")) {
+        bodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    }) as unknown as typeof fetch;
+    const res = await sendAgyMessage("c2", "hello", {
+      env: {},
+      agyDaemonInfoPath: info,
+      agyBrainDir: brain,
+      fetchFn,
+    });
+    expect(res).toEqual({ delivered: true });
+    expect(bodies[0]).toEqual({
+      cascadeId: "c2",
+      items: [{ text: "hello" }],
+      cascadeConfig: { plannerConfig: { modelName: "gemini-4-neon-medium" } },
+    });
+
+    const failingFetch = (async (input: string | URL | Request) => {
+      if (String(input).endsWith("/GetCascadeTrajectoryExecutorMetadatas")) {
+        return jsonResponse({ error: "boom" }, 500);
+      }
+      throw new Error("should not send");
+    }) as unknown as typeof fetch;
+    const failed = await sendAgyMessage("c2", "hello", {
+      env: {},
+      agyDaemonInfoPath: info,
+      agyBrainDir: brain,
+      fetchFn: failingFetch,
+    });
+    expect(failed.delivered).toBe(false);
+    expect(failed.detail).toContain("GetCascadeTrajectoryExecutorMetadatas");
+
+    const unavailable = await sendAgyMessage("c2", "hello", {
+      env: { ANTIGRAVITY_DAEMON_INFO_PATH: path.join(dir, "missing.json") },
+      fetchFn,
+    });
+    expect(unavailable.delivered).toBe(false);
+    expect(unavailable.detail).toContain("unavailable");
   });
 
   test("findAgyTranscriptMessages extracts only user/planner text", () => {
@@ -337,6 +460,75 @@ describe("peer bridge core", () => {
     expect(readState(statePaths(deps).statePath).messageLog.length).toBe(3);
   });
 
+  test("handleSend to agy uses daemon RPC and never spawns a headless CLI branch", async () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    const requests: Array<{ url: string; body: unknown }> = [];
+    let spawnCalls = 0;
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      requests.push({ url, body });
+      if (url.endsWith("/GetCascadeTrajectoryExecutorMetadatas")) {
+        return jsonResponse({
+          executorMetadata: [
+            { cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } } },
+          ],
+        });
+      }
+      if (url.endsWith("/SendUserCascadeMessage")) {
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    }) as unknown as typeof fetch;
+    const deps: PeerDeps = {
+      env: { ...env, OPENCODE_AGY_BRIDGE_COOLDOWN_SECONDS: "0" },
+      resolvePeer,
+      nowMs: () => nowMs,
+      agyDaemonInfoPath: info,
+      fetchFn,
+      spawnDetached: () => {
+        spawnCalls++;
+        return { ok: true };
+      },
+    };
+    const res = await handleSend(
+      { target: "agy:c1", text: "delta body", kind: "delta", from: "opencode:ses_sender" },
+      deps,
+    );
+    expect(res.delivered).toBe(true);
+    expect(res.transport).toBe("agy-daemon-rpc");
+    expect(spawnCalls).toBe(0);
+    const sendReq = requests.find((r) => r.url.endsWith("/SendUserCascadeMessage"));
+    expect(sendReq?.body).toEqual({
+      cascadeId: "c1",
+      items: [{ text: "[peer from=opencode:ses_sender kind=delta] delta body" }],
+      cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } },
+    });
+  });
+
+  test("handleSend fails closed when agy daemon is unavailable", async () => {
+    let spawnCalls = 0;
+    const deps: PeerDeps = {
+      env: { ...env, ANTIGRAVITY_DAEMON_INFO_PATH: path.join(dir, "missing-daemon.json") },
+      resolvePeer,
+      nowMs: () => nowMs,
+      spawnDetached: () => {
+        spawnCalls++;
+        return { ok: true };
+      },
+    };
+    const res = await handleSend(
+      { target: "agy:c1", text: "delta", kind: "delta", from: "opencode:ses_sender" },
+      deps,
+    );
+    expect(res.delivered).toBe(false);
+    expect(res.transport).toBe("agy-daemon-rpc");
+    expect(res.detail).toContain("unavailable");
+    expect(spawnCalls).toBe(0);
+    expect(readState(statePaths(deps).statePath).messageLog.length).toBe(0);
+  });
+
   test("handleSpawn continues agy and opencode peers and launches new sessions", async () => {
     const calls: Array<{ cmd: string; args: string[] }> = [];
     const deps: PeerDeps = {
@@ -372,6 +564,49 @@ describe("peer bridge core", () => {
     expect(failRes.spawned).toBe(false);
     expect(failRes.detail).toBe("spawn E2BIG");
     expect(failRes.note).toBeUndefined();
+  });
+
+  test("handleSpawn without overrides continues agy via daemon RPC", async () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    let spawnCalls = 0;
+    const bodies: unknown[] = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/GetCascadeTrajectoryExecutorMetadatas")) {
+        return jsonResponse({
+          executorMetadata: [
+            { cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } } },
+          ],
+        });
+      }
+      if (url.endsWith("/SendUserCascadeMessage")) {
+        bodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    }) as unknown as typeof fetch;
+    const deps: PeerDeps = {
+      env,
+      resolvePeer,
+      nowMs: () => nowMs,
+      agyDaemonInfoPath: info,
+      fetchFn,
+      spawnDetached: () => {
+        spawnCalls++;
+        return { ok: true };
+      },
+    };
+    const res = await handleSpawn({ target: "agy:c1", text: "continue" }, deps);
+    expect(res.ok).toBe(true);
+    expect(res.spawned).toBe(true);
+    expect(res.transport).toBe("agy-daemon-rpc");
+    expect(spawnCalls).toBe(0);
+    expect(bodies[0]).toEqual({
+      cascadeId: "c1",
+      items: [{ text: "continue" }],
+      cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } },
+    });
   });
 
   test("spawnDetached surfaces async spawn errors instead of returning ok", async () => {

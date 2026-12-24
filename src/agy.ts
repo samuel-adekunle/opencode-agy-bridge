@@ -11,6 +11,7 @@ import {
 import type { AgyConversationInfo, DaemonEndpoint, PeerReadMessage, PeerSummary } from "./types";
 
 export const DEFAULT_AGY_HTTP_TIMEOUT_MS = 1500;
+export const DEFAULT_AGY_SEND_TIMEOUT_MS = 10_000;
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 function parseLoopbackBaseUrl(rawAddr: string): string | null {
@@ -47,43 +48,38 @@ function parseLoopbackBaseUrl(rawAddr: string): string | null {
 
 export function resolveAgyDaemonEndpoint(deps: PeerDeps = {}): DaemonEndpoint | null {
   const env = resolveEnv(deps);
-  const addr = env.ANTIGRAVITY_LS_ADDRESS?.trim();
-  const token = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
-  if (addr || token) {
-    if (!addr || !token) {
-      return null;
-    }
-    const baseUrl = parseLoopbackBaseUrl(addr);
-    return baseUrl ? { baseUrl, token } : null;
-  }
   const infoPath = deps.agyDaemonInfoPath ?? defaultAgyDaemonInfoPath(env);
   try {
     const raw: unknown = JSON.parse(readFileSync(infoPath, "utf8"));
-    if (!isRecord(raw)) {
-      return null;
+    if (isRecord(raw)) {
+      const pid = asNumber(raw.pid);
+      const port = asNumber(raw.port);
+      const csrf = asString(raw.csrfToken).trim();
+      if (
+        Number.isInteger(pid) &&
+        pid > 0 &&
+        Number.isInteger(port) &&
+        port >= 1 &&
+        port <= 65535 &&
+        csrf &&
+        defaultIsPidAlive(pid)
+      ) {
+        return { baseUrl: `http://127.0.0.1:${port}`, token: csrf };
+      }
     }
-    const pid = asNumber(raw.pid);
-    const port = asNumber(raw.port);
-    const csrf = asString(raw.csrfToken).trim();
-    if (
-      Number.isInteger(pid) &&
-      pid > 0 &&
-      Number.isInteger(port) &&
-      port >= 1 &&
-      port <= 65535 &&
-      csrf &&
-      defaultIsPidAlive(pid)
-    ) {
-      return { baseUrl: `http://127.0.0.1:${port}`, token: csrf };
-    }
-  } catch {
-    return null;
+  } catch {}
+  const addr = env.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const token = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (addr && token) {
+    const baseUrl = parseLoopbackBaseUrl(addr);
+    return baseUrl ? { baseUrl, token } : null;
   }
   return null;
 }
 
-async function agyRpc(
-  method: string,
+async function agyConnectRpc(
+  path: string,
+  label: string,
   body: Record<string, unknown>,
   deps: PeerDeps = {},
   timeoutMs: number = DEFAULT_AGY_HTTP_TIMEOUT_MS,
@@ -94,7 +90,7 @@ async function agyRpc(
   }
   const fetchFn = deps.fetchFn ?? fetch;
   try {
-    const response = await fetchFn(`${endpoint.baseUrl}/product.v1.ConversationService/${method}`, {
+    const response = await fetchFn(`${endpoint.baseUrl}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -110,16 +106,40 @@ async function agyRpc(
       return {
         ok: false,
         status: response.status,
-        error: `agy ${method} failed (${response.status}): ${text.slice(0, 200)}`,
+        error: `agy ${label} failed (${response.status}): ${text.slice(0, 200)}`,
       };
     }
     return { ok: true, data: await response.json() };
   } catch (err) {
     return {
       ok: false,
-      error: `agy ${method} error: ${err instanceof Error ? err.message : String(err)}`,
+      error: `agy ${label} error: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
+}
+
+async function agyRpc(
+  method: string,
+  body: Record<string, unknown>,
+  deps: PeerDeps = {},
+  timeoutMs: number = DEFAULT_AGY_HTTP_TIMEOUT_MS,
+): Promise<{ ok: true; data: unknown } | { ok: false; status?: number; error: string }> {
+  return agyConnectRpc(`/product.v1.ConversationService/${method}`, method, body, deps, timeoutMs);
+}
+
+async function agyLanguageServerRpc(
+  method: string,
+  body: Record<string, unknown>,
+  deps: PeerDeps = {},
+  timeoutMs: number = DEFAULT_AGY_HTTP_TIMEOUT_MS,
+): Promise<{ ok: true; data: unknown } | { ok: false; status?: number; error: string }> {
+  return agyConnectRpc(
+    `/exa.language_server_pb.LanguageServerService/${method}`,
+    method,
+    body,
+    deps,
+    timeoutMs,
+  );
 }
 
 function normalizeRunState(raw: string): string {
@@ -266,6 +286,115 @@ export function extractAgyTranscriptMessages(transcriptPath: string): PeerReadMe
     }
   }
   return messages;
+}
+
+export function extractLatestAgyTranscriptModel(transcriptPath: string): string | undefined {
+  let content: string;
+  try {
+    content = readFileSync(transcriptPath, "utf8");
+  } catch {
+    return undefined;
+  }
+  let model: string | undefined;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed) || asString(parsed.type) !== "PLANNER_RESPONSE") {
+      continue;
+    }
+    const candidate = asString(parsed.model).trim();
+    if (candidate) {
+      model = candidate;
+    }
+  }
+  return model;
+}
+
+export async function getAgyActiveCascadeConfig(
+  sessionId: string,
+  deps: PeerDeps = {},
+): Promise<{ ok: true; config?: Record<string, unknown> } | { ok: false; error: string }> {
+  const res = await agyLanguageServerRpc(
+    "GetCascadeTrajectoryExecutorMetadatas",
+    { cascadeId: sessionId },
+    deps,
+    DEFAULT_AGY_SEND_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+  const data = isRecord(res.data) ? res.data : {};
+  const rows = Array.isArray(data.executorMetadata) ? data.executorMetadata : [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!isRecord(row)) {
+      continue;
+    }
+    const config = row.cascadeConfig;
+    if (isRecord(config) && Object.keys(config).length > 0) {
+      return { ok: true, config };
+    }
+  }
+  return { ok: true };
+}
+
+export async function sendAgyMessage(
+  sessionId: string,
+  text: string,
+  deps: PeerDeps = {},
+): Promise<{ delivered: boolean; detail?: string }> {
+  if (resolveAgyDaemonEndpoint(deps) === null) {
+    return { delivered: false, detail: "Antigravity daemon endpoint unavailable" };
+  }
+  const configRes = await getAgyActiveCascadeConfig(sessionId, deps);
+  if (!configRes.ok) {
+    return {
+      delivered: false,
+      detail: `Unable to read active agy cascade config: ${configRes.error}`,
+    };
+  }
+  let cascadeConfig = configRes.config;
+  if (!cascadeConfig) {
+    const safeSessionId = validateBrainSessionId(sessionId);
+    const env = resolveEnv(deps);
+    const brainDir = deps.agyBrainDir ?? defaultAgyBrainDir(env);
+    const transcriptPath = path.join(
+      brainDir,
+      safeSessionId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    const model = extractLatestAgyTranscriptModel(transcriptPath);
+    if (model) {
+      cascadeConfig = { plannerConfig: { modelName: model } };
+    }
+  }
+  const body: Record<string, unknown> = {
+    cascadeId: sessionId,
+    items: [{ text }],
+  };
+  if (cascadeConfig) {
+    body.cascadeConfig = cascadeConfig;
+  }
+  const res = await agyLanguageServerRpc(
+    "SendUserCascadeMessage",
+    body,
+    deps,
+    DEFAULT_AGY_SEND_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    return { delivered: false, detail: res.error };
+  }
+  return { delivered: true };
 }
 
 function validateBrainSessionId(sessionId: string): string {

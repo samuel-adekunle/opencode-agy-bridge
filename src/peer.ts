@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { getAgyPeer, listAgyPeers, readAgyMessages } from "./agy";
+import { getAgyPeer, listAgyPeers, readAgyMessages, sendAgyMessage } from "./agy";
 import {
   buildAgyLink,
   buildOpenCodeLink,
@@ -334,22 +334,14 @@ async function defaultDeliver(
       detail: posted.detail ?? spawned.detail ?? "OpenCode delivery failed",
     };
   }
-  const spawned = await spawnFn(env.AGY_BIN || "agy", [
-    "--conversation",
-    request.target.sessionId,
-    "--disable-slash-commands",
-    "--print-timeout",
-    "60s",
-    "-p",
-    request.text,
-  ]);
-  if (spawned.ok) {
-    return { delivered: true, transport: "agy-cli-detached" };
+  const sent = await sendAgyMessage(request.target.sessionId, request.text, deps);
+  if (sent.delivered) {
+    return { delivered: true, transport: "agy-daemon-rpc" };
   }
   return {
     delivered: false,
-    transport: "agy-cli",
-    detail: spawned.detail ?? "agy delivery failed",
+    transport: "agy-daemon-rpc",
+    detail: sent.detail ?? "agy delivery failed",
   };
 }
 
@@ -617,6 +609,17 @@ export async function handleSpawn(
         peer,
         link: peer.link,
         ...resolveSpawnResult(spawned, "opencode-cli-detached"),
+      };
+    }
+    if (!options.mode && !options.model) {
+      const sent = await sendAgyMessage(ref.sessionId, text, deps);
+      return {
+        ok: sent.delivered,
+        peer,
+        link: peer.link,
+        spawned: sent.delivered,
+        transport: "agy-daemon-rpc",
+        ...(sent.detail ? { detail: sent.detail } : {}),
       };
     }
     const args = [

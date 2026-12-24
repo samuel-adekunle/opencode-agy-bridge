@@ -256,6 +256,7 @@ function defaultOpenCodeServiceInfoPaths(env = process.env) {
 
 // src/agy.ts
 var DEFAULT_AGY_HTTP_TIMEOUT_MS = 1500;
+var DEFAULT_AGY_SEND_TIMEOUT_MS = 1e4;
 var LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 function parseLoopbackBaseUrl(rawAddr) {
   const candidate = rawAddr.includes("://") ? rawAddr : `http://${rawAddr}`;
@@ -290,40 +291,34 @@ function parseLoopbackBaseUrl(rawAddr) {
 }
 function resolveAgyDaemonEndpoint(deps = {}) {
   const env = resolveEnv(deps);
-  const addr = env.ANTIGRAVITY_LS_ADDRESS?.trim();
-  const token = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
-  if (addr || token) {
-    if (!addr || !token) {
-      return null;
-    }
-    const baseUrl = parseLoopbackBaseUrl(addr);
-    return baseUrl ? { baseUrl, token } : null;
-  }
   const infoPath = deps.agyDaemonInfoPath ?? defaultAgyDaemonInfoPath(env);
   try {
     const raw = JSON.parse(readFileSync2(infoPath, "utf8"));
-    if (!isRecord(raw)) {
-      return null;
+    if (isRecord(raw)) {
+      const pid = asNumber(raw.pid);
+      const port = asNumber(raw.port);
+      const csrf = asString(raw.csrfToken).trim();
+      if (Number.isInteger(pid) && pid > 0 && Number.isInteger(port) && port >= 1 && port <= 65535 && csrf && defaultIsPidAlive(pid)) {
+        return { baseUrl: `http://127.0.0.1:${port}`, token: csrf };
+      }
     }
-    const pid = asNumber(raw.pid);
-    const port = asNumber(raw.port);
-    const csrf = asString(raw.csrfToken).trim();
-    if (Number.isInteger(pid) && pid > 0 && Number.isInteger(port) && port >= 1 && port <= 65535 && csrf && defaultIsPidAlive(pid)) {
-      return { baseUrl: `http://127.0.0.1:${port}`, token: csrf };
-    }
-  } catch {
-    return null;
+  } catch {}
+  const addr = env.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const token = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (addr && token) {
+    const baseUrl = parseLoopbackBaseUrl(addr);
+    return baseUrl ? { baseUrl, token } : null;
   }
   return null;
 }
-async function agyRpc(method, body, deps = {}, timeoutMs = DEFAULT_AGY_HTTP_TIMEOUT_MS) {
+async function agyConnectRpc(path4, label, body, deps = {}, timeoutMs = DEFAULT_AGY_HTTP_TIMEOUT_MS) {
   const endpoint = resolveAgyDaemonEndpoint(deps);
   if (!endpoint) {
     return { ok: false, error: "Antigravity daemon endpoint unavailable" };
   }
   const fetchFn = deps.fetchFn ?? fetch;
   try {
-    const response = await fetchFn(`${endpoint.baseUrl}/product.v1.ConversationService/${method}`, {
+    const response = await fetchFn(`${endpoint.baseUrl}${path4}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -339,16 +334,22 @@ async function agyRpc(method, body, deps = {}, timeoutMs = DEFAULT_AGY_HTTP_TIME
       return {
         ok: false,
         status: response.status,
-        error: `agy ${method} failed (${response.status}): ${text.slice(0, 200)}`
+        error: `agy ${label} failed (${response.status}): ${text.slice(0, 200)}`
       };
     }
     return { ok: true, data: await response.json() };
   } catch (err) {
     return {
       ok: false,
-      error: `agy ${method} error: ${err instanceof Error ? err.message : String(err)}`
+      error: `agy ${label} error: ${err instanceof Error ? err.message : String(err)}`
     };
   }
+}
+async function agyRpc(method, body, deps = {}, timeoutMs = DEFAULT_AGY_HTTP_TIMEOUT_MS) {
+  return agyConnectRpc(`/product.v1.ConversationService/${method}`, method, body, deps, timeoutMs);
+}
+async function agyLanguageServerRpc(method, body, deps = {}, timeoutMs = DEFAULT_AGY_HTTP_TIMEOUT_MS) {
+  return agyConnectRpc(`/exa.language_server_pb.LanguageServerService/${method}`, method, body, deps, timeoutMs);
 }
 function normalizeRunState(raw) {
   const upper = raw.trim().toUpperCase();
@@ -472,6 +473,89 @@ function extractAgyTranscriptMessages(transcriptPath) {
     }
   }
   return messages;
+}
+function extractLatestAgyTranscriptModel(transcriptPath) {
+  let content;
+  try {
+    content = readFileSync2(transcriptPath, "utf8");
+  } catch {
+    return;
+  }
+  let model;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed) || asString(parsed.type) !== "PLANNER_RESPONSE") {
+      continue;
+    }
+    const candidate = asString(parsed.model).trim();
+    if (candidate) {
+      model = candidate;
+    }
+  }
+  return model;
+}
+async function getAgyActiveCascadeConfig(sessionId, deps = {}) {
+  const res = await agyLanguageServerRpc("GetCascadeTrajectoryExecutorMetadatas", { cascadeId: sessionId }, deps, DEFAULT_AGY_SEND_TIMEOUT_MS);
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+  const data = isRecord(res.data) ? res.data : {};
+  const rows = Array.isArray(data.executorMetadata) ? data.executorMetadata : [];
+  for (let i = rows.length - 1;i >= 0; i--) {
+    const row = rows[i];
+    if (!isRecord(row)) {
+      continue;
+    }
+    const config = row.cascadeConfig;
+    if (isRecord(config) && Object.keys(config).length > 0) {
+      return { ok: true, config };
+    }
+  }
+  return { ok: true };
+}
+async function sendAgyMessage(sessionId, text, deps = {}) {
+  if (resolveAgyDaemonEndpoint(deps) === null) {
+    return { delivered: false, detail: "Antigravity daemon endpoint unavailable" };
+  }
+  const configRes = await getAgyActiveCascadeConfig(sessionId, deps);
+  if (!configRes.ok) {
+    return {
+      delivered: false,
+      detail: `Unable to read active agy cascade config: ${configRes.error}`
+    };
+  }
+  let cascadeConfig = configRes.config;
+  if (!cascadeConfig) {
+    const safeSessionId = validateBrainSessionId(sessionId);
+    const env = resolveEnv(deps);
+    const brainDir = deps.agyBrainDir ?? defaultAgyBrainDir(env);
+    const transcriptPath = path3.join(brainDir, safeSessionId, ".system_generated", "logs", "transcript.jsonl");
+    const model = extractLatestAgyTranscriptModel(transcriptPath);
+    if (model) {
+      cascadeConfig = { plannerConfig: { modelName: model } };
+    }
+  }
+  const body = {
+    cascadeId: sessionId,
+    items: [{ text }]
+  };
+  if (cascadeConfig) {
+    body.cascadeConfig = cascadeConfig;
+  }
+  const res = await agyLanguageServerRpc("SendUserCascadeMessage", body, deps, DEFAULT_AGY_SEND_TIMEOUT_MS);
+  if (!res.ok) {
+    return { delivered: false, detail: res.error };
+  }
+  return { delivered: true };
 }
 function validateBrainSessionId(sessionId) {
   const trimmed = sessionId.trim();
@@ -1044,8 +1128,8 @@ async function defaultDeliver(request, deps) {
     if (posted.delivered) {
       return { delivered: true, transport: "opencode-api" };
     }
-    const spawned2 = await spawnFn(env.OPENCODE_BIN || "opencode", ["run", "--session", request.target.sessionId, "--auto", request.text], deps.cwd);
-    if (spawned2.ok) {
+    const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", ["run", "--session", request.target.sessionId, "--auto", request.text], deps.cwd);
+    if (spawned.ok) {
       return {
         delivered: true,
         transport: "opencode-cli-detached",
@@ -1055,25 +1139,17 @@ async function defaultDeliver(request, deps) {
     return {
       delivered: false,
       transport: "opencode",
-      detail: posted.detail ?? spawned2.detail ?? "OpenCode delivery failed"
+      detail: posted.detail ?? spawned.detail ?? "OpenCode delivery failed"
     };
   }
-  const spawned = await spawnFn(env.AGY_BIN || "agy", [
-    "--conversation",
-    request.target.sessionId,
-    "--disable-slash-commands",
-    "--print-timeout",
-    "60s",
-    "-p",
-    request.text
-  ]);
-  if (spawned.ok) {
-    return { delivered: true, transport: "agy-cli-detached" };
+  const sent = await sendAgyMessage(request.target.sessionId, request.text, deps);
+  if (sent.delivered) {
+    return { delivered: true, transport: "agy-daemon-rpc" };
   }
   return {
     delivered: false,
-    transport: "agy-cli",
-    detail: spawned.detail ?? "agy delivery failed"
+    transport: "agy-daemon-rpc",
+    detail: sent.detail ?? "agy delivery failed"
   };
 }
 function resolveCallerRef(options, env) {
@@ -1262,6 +1338,17 @@ async function handleSpawn(options, deps = {}) {
         peer,
         link: peer.link,
         ...resolveSpawnResult(spawned3, "opencode-cli-detached")
+      };
+    }
+    if (!options.mode && !options.model) {
+      const sent = await sendAgyMessage(ref.sessionId, text, deps);
+      return {
+        ok: sent.delivered,
+        peer,
+        link: peer.link,
+        spawned: sent.delivered,
+        transport: "agy-daemon-rpc",
+        ...sent.detail ? { detail: sent.detail } : {}
       };
     }
     const args2 = [
