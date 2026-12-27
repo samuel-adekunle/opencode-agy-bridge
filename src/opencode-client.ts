@@ -307,8 +307,9 @@ function messageText(rec: Record<string, unknown>, type: string): string {
 }
 
 function extractOpenCodeMessages(rows: unknown[]): PeerReadMessage[] {
-  const messages: PeerReadMessage[] = [];
-  for (const row of rows) {
+  const entries: Array<{ message: PeerReadMessage; created: number | null; index: number }> = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
     if (!isRecord(row)) {
       continue;
     }
@@ -322,13 +323,17 @@ function extractOpenCodeMessages(rows: unknown[]): PeerReadMessage[] {
     }
     const time = isRecord(row.time) ? row.time : {};
     const created = asNumber(time.created);
+    const hasCreated = Number.isFinite(created);
     const message: PeerReadMessage = { role: type, text };
-    if (Number.isFinite(created)) {
+    if (hasCreated) {
       message.ts = new Date(created).toISOString();
     }
-    messages.push(message);
+    entries.push({ message, created: hasCreated ? created : null, index: i });
   }
-  return messages;
+  if (entries.length > 1 && entries.every((entry) => entry.created !== null)) {
+    entries.sort((a, b) => (a.created as number) - (b.created as number) || a.index - b.index);
+  }
+  return entries.map((entry) => entry.message);
 }
 
 export async function readOpenCodeMessages(

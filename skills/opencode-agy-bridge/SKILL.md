@@ -30,8 +30,16 @@ node "$HOME/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge
 | `list [--include-archived] [--limit N]` | List active `agy` conversations and OpenCode sessions with peer keys, run state, and clickable deep links. |
 | `read <agent:id> [--limit N] [--max-chars N]` | Read the latest user and assistant messages (tool output stripped) from a peer. |
 | `send <agent:id> <text...> [--from <agent:id>] [--kind request\|delta\|reply\|notify]` | Send a guarded `[peer ...]`-tagged message to another peer. |
-| `spawn [--target <agent:id>] [--agent agy\|opencode] [--mode plan\|accept-edits\|auto] [--model M] [--title T] <text...>` | Continue a peer turn or launch a new background session on the chosen harness. |
+| `spawn [--target <agent:id>] [--agent agy\|opencode] [--mode plan\|accept-edits\|auto] [--model M] [--title T] [--project ID] [--cwd DIR] [--tag TAG]... [--hidden] <text...>` | Continue a peer turn or launch a new session (`agy` uses live daemon RPC `CreateConversation` / `SendUserCascadeMessage` and returns the deep link immediately). |
 | `status` | Show bridge state path, message-log count, and endpoint availability. |
+
+## Antigravity Spawn Behavior
+
+- New `agy` conversations run directly on the live Remote Control daemon (`ConversationService/CreateConversation`), returning the conversation ID and deep link immediately with no second `agy` process.
+- Continuing an existing `agy` conversation always uses `SendUserCascadeMessage` on the live daemon (including `mode: "plan"` via `/plan ` prefix and optional `model` overrides) and fails closed if the daemon is unavailable.
+- Project routing auto-matches `cwd` against registered `~/.gemini/config/projects/*.json` entries (longest prefix, ignoring `default-cli-project` and `outside-of-project`), falling back to `default-cli-project` unless `projectId` or `AGY_DEFAULT_PROJECT_ID` is set.
+- Default model falls back to `AGY_DEFAULT_MODEL`, bridge config `defaultAgyModel`, or `~/.gemini/antigravity-cli/settings.json` (`model` mapped from display name).
+- Pass `--hidden` (`hidden: true`) to archive a new `agy` conversation immediately via `UpdateConversation` or pass `--archived` to a new OpenCode run so ephemeral threads stay out of the active sidebar.
 
 ## Deep Links
 

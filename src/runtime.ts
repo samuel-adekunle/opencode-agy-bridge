@@ -32,6 +32,8 @@ export interface PeerDeps {
   agyDaemonInfoPath?: string;
   agyBrainDir?: string;
   agyConfigPath?: string;
+  agyProjectsDir?: string;
+  agySettingsPath?: string;
   agyInstanceId?: string;
   opencodeUrl?: string;
   opencodeServiceInfoPaths?: string[];
@@ -166,6 +168,22 @@ export function defaultAgyDaemonInfoPath(env: NodeJS.ProcessEnv = process.env): 
     return configured;
   }
   return path.join(os.homedir(), ".gemini", "antigravity-cli", "daemon", "cli-server.json");
+}
+
+export function defaultAgyProjectsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.AGY_PROJECTS_DIR?.trim();
+  if (configured) {
+    return configured;
+  }
+  return path.join(os.homedir(), ".gemini", "config", "projects");
+}
+
+export function defaultAgySettingsPath(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.AGY_SETTINGS_PATH?.trim();
+  if (configured) {
+    return configured;
+  }
+  return path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
 }
 
 export function defaultOpenCodeServiceInfoPaths(env: NodeJS.ProcessEnv = process.env): string[] {

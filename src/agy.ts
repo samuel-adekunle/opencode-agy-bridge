@@ -1,9 +1,20 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { asNumber, asString, buildAgyLink, isRecord, sanitizeInline, truncateText } from "./config";
+import { fileURLToPath } from "node:url";
+import {
+  asNumber,
+  asString,
+  buildAgyLink,
+  isRecord,
+  readBridgeConfig,
+  sanitizeInline,
+  truncateText,
+} from "./config";
 import {
   defaultAgyBrainDir,
   defaultAgyDaemonInfoPath,
+  defaultAgyProjectsDir,
+  defaultAgySettingsPath,
   defaultIsPidAlive,
   type PeerDeps,
   resolveEnv,
@@ -12,7 +23,35 @@ import type { AgyConversationInfo, DaemonEndpoint, PeerReadMessage, PeerSummary 
 
 export const DEFAULT_AGY_HTTP_TIMEOUT_MS = 1500;
 export const DEFAULT_AGY_SEND_TIMEOUT_MS = 10_000;
+export const DEFAULT_AGY_PROJECT_ID = "default-cli-project";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const IGNORED_PROJECT_IDS = new Set([DEFAULT_AGY_PROJECT_ID, "outside-of-project"]);
+
+const AGY_MODEL_DISPLAY_MAP: Readonly<Record<string, string>> = {
+  "orchestrator (neon)": "gemini-pro-orchestrator-neon",
+  "orchestrator (carbon)": "gemini-pro-orchestrator",
+  "gemini neon (high)": "gemini-4-neon-high",
+  "gemini neon (xhigh)": "gemini-4-neon-xhigh",
+  "gemini neon (medium)": "gemini-4-neon-medium",
+  "gemini neon (low)": "gemini-4-neon-low",
+  "gemini helium (high)": "gemini-helium-high",
+  "gemini helium (xhigh)": "gemini-helium-xhigh",
+  "gemini helium (medium)": "gemini-helium-medium",
+  "gemini helium (low)": "gemini-helium-low",
+  "gemini hydrogen (high)": "gemini-4-hydrogen-high",
+  "gemini hydrogen (xhigh)": "gemini-4-hydrogen-xhigh",
+  "gemini hydrogen (medium)": "gemini-4-hydrogen-medium",
+  "gemini hydrogen (low)": "gemini-4-hydrogen-low",
+  "gemini carbon (high)": "gemini-4-carbon-high",
+  "gemini carbon (medium)": "gemini-4-carbon-medium",
+  "gemini carbon (low)": "gemini-4-carbon-low",
+  "claude opus 5.5 (high)": "claude-opus-5-5-high",
+  "claude opus 5.5 (medium)": "claude-opus-5-5-medium",
+  "claude opus 5.5 (low)": "claude-opus-5-5-low",
+  "claude sonnet 5.5 (high)": "claude-sonnet-5-5-high",
+  "claude sonnet 5.5 (medium)": "claude-sonnet-5-5-medium",
+  "claude sonnet 5.5 (low)": "claude-sonnet-5-5-low",
+};
 
 function parseLoopbackBaseUrl(rawAddr: string): string | null {
   const candidate = rawAddr.includes("://") ? rawAddr : `http://${rawAddr}`;
@@ -172,6 +211,7 @@ export function normalizeAgyConversation(
   const annotations = isRecord(raw.annotations) ? raw.annotations : {};
   const state = isRecord(raw.state) ? raw.state : {};
   const title = asString(annotations.title).trim() || asString(state.summary).trim() || sessionId;
+  const projectId = asString(metadata.projectId).trim();
   const archived = annotations.archived === true;
   const updatedAt =
     asString(state.updateTime).trim() || asString(metadata.createTime).trim() || undefined;
@@ -180,6 +220,7 @@ export function normalizeAgyConversation(
     agent: "agy",
     sessionId,
     title,
+    ...(projectId ? { projectId } : {}),
     runState: normalizeRunState(asString(state.runState)),
     archived,
     link: buildAgyLink(sessionId, env, deps.agyConfigPath, deps.agyInstanceId),
@@ -346,10 +387,226 @@ export async function getAgyActiveCascadeConfig(
   return { ok: true };
 }
 
+function extractFolderPathFromUri(rawUri: string): string | null {
+  try {
+    const parsed = new URL(rawUri);
+    if (parsed.protocol !== "file:") {
+      return null;
+    }
+    return path.resolve(fileURLToPath(parsed));
+  } catch {
+    return null;
+  }
+}
+
+export function resolveAgyProjectId(
+  options: { projectId?: string; cwd?: string } = {},
+  deps: PeerDeps = {},
+): string {
+  const explicit = options.projectId?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const env = resolveEnv(deps);
+  const cwd = options.cwd?.trim();
+  if (cwd) {
+    const normCwd = path.resolve(cwd);
+    const projectsDir = deps.agyProjectsDir ?? defaultAgyProjectsDir(env);
+    let bestId = "";
+    let bestLen = -1;
+    try {
+      const entries = readdirSync(projectsDir);
+      for (const entry of entries) {
+        if (!entry.endsWith(".json")) {
+          continue;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(readFileSync(path.join(projectsDir, entry), "utf8"));
+        } catch {
+          continue;
+        }
+        if (!isRecord(parsed)) {
+          continue;
+        }
+        const id = asString(parsed.id).trim();
+        if (!id || IGNORED_PROJECT_IDS.has(id)) {
+          continue;
+        }
+        const projectResources = isRecord(parsed.projectResources) ? parsed.projectResources : {};
+        const resources = Array.isArray(projectResources.resources)
+          ? projectResources.resources
+          : [];
+        for (const item of resources) {
+          if (!isRecord(item)) {
+            continue;
+          }
+          const gitFolder = isRecord(item.gitFolder) ? item.gitFolder : {};
+          const uri = asString(item.folderUri).trim() || asString(gitFolder.folderUri).trim();
+          if (!uri) {
+            continue;
+          }
+          const normFolder = extractFolderPathFromUri(uri);
+          if (!normFolder) {
+            continue;
+          }
+          const prefix = normFolder.endsWith(path.sep) ? normFolder : `${normFolder}${path.sep}`;
+          if (normCwd === normFolder || normCwd.startsWith(prefix)) {
+            if (normFolder.length > bestLen) {
+              bestLen = normFolder.length;
+              bestId = id;
+            }
+          }
+        }
+      }
+    } catch {}
+    if (bestId) {
+      return bestId;
+    }
+  }
+  const fromEnv = env.AGY_DEFAULT_PROJECT_ID?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  const fromConfig = readBridgeConfig(
+    env,
+    env.OPENCODE_AGY_BRIDGE_CONFIG?.trim(),
+  ).defaultAgyProjectId;
+  if (fromConfig) {
+    return fromConfig;
+  }
+  return DEFAULT_AGY_PROJECT_ID;
+}
+
+export function mapAgyModelDisplayName(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const mapped = AGY_MODEL_DISPLAY_MAP[trimmed.toLowerCase()];
+  if (mapped) {
+    return mapped;
+  }
+  if (/^[a-z0-9][a-z0-9._-]*$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+export function resolveAgyDefaultModel(deps: PeerDeps = {}): string | undefined {
+  const env = resolveEnv(deps);
+  const fromEnv = env.AGY_DEFAULT_MODEL?.trim();
+  if (fromEnv) {
+    return mapAgyModelDisplayName(fromEnv) ?? fromEnv;
+  }
+  const fromConfig = readBridgeConfig(env, env.OPENCODE_AGY_BRIDGE_CONFIG?.trim()).defaultAgyModel;
+  if (fromConfig) {
+    return mapAgyModelDisplayName(fromConfig) ?? fromConfig;
+  }
+  const settingsPath = deps.agySettingsPath ?? defaultAgySettingsPath(env);
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(settingsPath, "utf8"));
+    if (isRecord(parsed)) {
+      return mapAgyModelDisplayName(asString(parsed.model));
+    }
+  } catch {}
+  return undefined;
+}
+
+export function formatAgyModePrompt(text: string, mode?: string): string {
+  if (mode === "plan") {
+    return /^\/plan(?:\s|$)/.test(text.trimStart()) ? text : `/plan ${text}`;
+  }
+  return text;
+}
+
+export async function updateAgyConversation(
+  conversationId: string,
+  annotations: Record<string, unknown>,
+  deps: PeerDeps = {},
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await agyRpc(
+    "UpdateConversation",
+    { conversationId, annotations },
+    deps,
+    DEFAULT_AGY_SEND_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+  return { ok: true };
+}
+
+export async function createAgyConversation(
+  options: {
+    prompt: string;
+    title?: string;
+    model?: string;
+    mode?: string;
+    projectId?: string;
+    cwd?: string;
+    tags?: string[];
+    hidden?: boolean;
+  },
+  deps: PeerDeps = {},
+): Promise<{ ok: true; peer: PeerSummary; detail?: string } | { ok: false; error: string }> {
+  if (resolveAgyDaemonEndpoint(deps) === null) {
+    return { ok: false, error: "Antigravity daemon endpoint unavailable" };
+  }
+  const projectId = resolveAgyProjectId(
+    { projectId: options.projectId, cwd: options.cwd ?? deps.cwd },
+    deps,
+  );
+  const model = options.model?.trim() || resolveAgyDefaultModel(deps);
+  const tags = options.tags?.map((tag) => tag.trim()).filter(Boolean);
+  const formattedPrompt = formatAgyModePrompt(options.prompt, options.mode);
+  const body: Record<string, unknown> = {
+    projectId,
+    prompt: [{ text: formattedPrompt }],
+  };
+  const title = options.title?.trim();
+  if (title) {
+    body.title = title;
+  }
+  if (model) {
+    body.model = model;
+  }
+  if (tags && tags.length > 0) {
+    body.tags = tags;
+  }
+  const res = await agyRpc("CreateConversation", body, deps, DEFAULT_AGY_SEND_TIMEOUT_MS);
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+  const rawConv =
+    isRecord(res.data) && isRecord(res.data.conversation)
+      ? (res.data.conversation as AgyConversationInfo)
+      : (res.data as AgyConversationInfo);
+  const peer = normalizeAgyConversation(rawConv, deps);
+  if (!peer) {
+    return { ok: false, error: "agy CreateConversation returned no conversation id" };
+  }
+  let detail: string | undefined;
+  if (options.hidden === true) {
+    const annotations: Record<string, unknown> = { archived: true };
+    if (tags && tags.length > 0) {
+      annotations.tags = tags;
+    }
+    const archiveRes = await updateAgyConversation(peer.sessionId, annotations, deps);
+    if (archiveRes.ok) {
+      peer.archived = true;
+    } else {
+      detail = `Conversation created, but failed to archive: ${archiveRes.error ?? "unknown error"}`;
+    }
+  }
+  return { ok: true, peer, ...(detail ? { detail } : {}) };
+}
+
 export async function sendAgyMessage(
   sessionId: string,
   text: string,
   deps: PeerDeps = {},
+  options: { model?: string; mode?: string } = {},
 ): Promise<{ delivered: boolean; detail?: string }> {
   if (resolveAgyDaemonEndpoint(deps) === null) {
     return { delivered: false, detail: "Antigravity daemon endpoint unavailable" };
@@ -361,8 +618,15 @@ export async function sendAgyMessage(
       detail: `Unable to read active agy cascade config: ${configRes.error}`,
     };
   }
+  const requestedModel = options.model?.trim();
   let cascadeConfig = configRes.config;
-  if (!cascadeConfig) {
+  if (requestedModel) {
+    const plannerConfig =
+      cascadeConfig && isRecord(cascadeConfig.plannerConfig) ? cascadeConfig.plannerConfig : {};
+    if (asString(plannerConfig.modelName).trim() !== requestedModel) {
+      cascadeConfig = { plannerConfig: { modelName: requestedModel } };
+    }
+  } else if (!cascadeConfig) {
     const safeSessionId = validateBrainSessionId(sessionId);
     const env = resolveEnv(deps);
     const brainDir = deps.agyBrainDir ?? defaultAgyBrainDir(env);
@@ -380,7 +644,7 @@ export async function sendAgyMessage(
   }
   const body: Record<string, unknown> = {
     cascadeId: sessionId,
-    items: [{ text }],
+    items: [{ text: formatAgyModePrompt(text, options.mode) }],
   };
   if (cascadeConfig) {
     body.cascadeConfig = cascadeConfig;

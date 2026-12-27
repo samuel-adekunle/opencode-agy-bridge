@@ -15,6 +15,8 @@ export const DEFAULT_BRIDGE_CONFIG_PATH = path.join(
 export interface BridgeConfig {
   opencodeUrl?: string;
   agyInstanceId?: string;
+  defaultAgyProjectId?: string;
+  defaultAgyModel?: string;
 }
 
 export function readBridgeConfig(
@@ -29,11 +31,19 @@ export function readBridgeConfig(
     const config: BridgeConfig = {};
     const opencodeUrl = asString(raw.opencodeUrl).trim();
     const agyInstanceId = asString(raw.agyInstanceId).trim();
+    const defaultAgyProjectId = asString(raw.defaultAgyProjectId).trim();
+    const defaultAgyModel = asString(raw.defaultAgyModel).trim();
     if (opencodeUrl) {
       config.opencodeUrl = opencodeUrl;
     }
     if (agyInstanceId) {
       config.agyInstanceId = agyInstanceId;
+    }
+    if (defaultAgyProjectId) {
+      config.defaultAgyProjectId = defaultAgyProjectId;
+    }
+    if (defaultAgyModel) {
+      config.defaultAgyModel = defaultAgyModel;
     }
     return config;
   } catch {

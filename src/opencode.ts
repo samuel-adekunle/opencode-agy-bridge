@@ -206,7 +206,27 @@ export function createPeerBridgePlugin(overrides: PeerBridgePluginOptions = {}) 
               model: { type: "string" },
               title: {
                 type: "string",
-                description: "Session title when starting a new OpenCode run",
+                description: "Title for a new agy conversation or OpenCode session",
+              },
+              projectId: {
+                type: "string",
+                description:
+                  "Optional Antigravity project ID for a new agy conversation (defaults to auto-matching cwd against registered projects, else default-cli-project)",
+              },
+              cwd: {
+                type: "string",
+                description:
+                  "Optional working directory used for agy project auto-matching or OpenCode CLI spawn",
+              },
+              tags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional tags recorded on a new agy conversation",
+              },
+              hidden: {
+                type: "boolean",
+                description:
+                  "When true, immediately archive a new agy conversation (UpdateConversation) or pass --archived to a new OpenCode run so it stays out of the active sidebar",
               },
             },
             required: ["text"],
@@ -217,6 +237,9 @@ export function createPeerBridgePlugin(overrides: PeerBridgePluginOptions = {}) 
             const args = (input ?? {}) as Record<string, unknown>;
             const agent: AgentKind | undefined =
               args.agent === "agy" || args.agent === "opencode" ? args.agent : undefined;
+            const tags = Array.isArray(args.tags)
+              ? args.tags.filter((tag): tag is string => typeof tag === "string")
+              : undefined;
             return runTool(() =>
               handleSpawn(
                 {
@@ -226,6 +249,10 @@ export function createPeerBridgePlugin(overrides: PeerBridgePluginOptions = {}) 
                   mode: typeof args.mode === "string" ? args.mode : undefined,
                   model: typeof args.model === "string" ? args.model : undefined,
                   title: typeof args.title === "string" ? args.title : undefined,
+                  projectId: typeof args.projectId === "string" ? args.projectId : undefined,
+                  cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+                  tags,
+                  hidden: args.hidden === true,
                 },
                 mergedDeps,
               ),

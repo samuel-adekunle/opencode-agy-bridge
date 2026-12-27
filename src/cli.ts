@@ -15,8 +15,8 @@ Commands (print JSON to stdout):
                                         Read recent messages from a peer
   send <agent:id> <text...> [--from <agent:id>] [--kind request|delta|reply|notify]
                                         Send a guarded peer message
-  spawn [--target <agent:id>] [--agent agy|opencode] [--mode plan|accept-edits|auto] [--model M] [--title T] <text...>
-                                        Continue a peer turn or launch a new background session
+  spawn [--target <agent:id>] [--agent agy|opencode] [--mode plan|accept-edits|auto] [--model M] [--title T] [--project ID] [--cwd DIR] [--tag TAG]... [--hidden] <text...>
+                                        Continue a peer turn or launch a new session on the daemon/harness
   status                                Show bridge state and endpoint availability
   --help, -h                            Show this help text
 `;
@@ -160,6 +160,10 @@ async function runCli(argv: string[]): Promise<number> {
       let mode: string | undefined;
       let model: string | undefined;
       let title: string | undefined;
+      let projectId: string | undefined;
+      let cwd: string | undefined;
+      const tags: string[] = [];
+      let hidden = false;
       let from: string | undefined;
       const textParts: string[] = [];
       for (let i = 0; i < rest.length; i++) {
@@ -187,6 +191,20 @@ async function runCli(argv: string[]): Promise<number> {
           const parsed = takeFlagValue(rest, i, "--title");
           title = parsed.value;
           i = parsed.next;
+        } else if (arg === "--project" || arg.startsWith("--project=")) {
+          const parsed = takeFlagValue(rest, i, "--project");
+          projectId = parsed.value;
+          i = parsed.next;
+        } else if (arg === "--cwd" || arg.startsWith("--cwd=")) {
+          const parsed = takeFlagValue(rest, i, "--cwd");
+          cwd = parsed.value;
+          i = parsed.next;
+        } else if (arg === "--tag" || arg.startsWith("--tag=")) {
+          const parsed = takeFlagValue(rest, i, "--tag");
+          tags.push(parsed.value);
+          i = parsed.next;
+        } else if (arg === "--hidden") {
+          hidden = true;
         } else if (arg === "--from" || arg.startsWith("--from=")) {
           const parsed = takeFlagValue(rest, i, "--from");
           from = parsed.value;
@@ -203,7 +221,19 @@ async function runCli(argv: string[]): Promise<number> {
       }
       process.stdout.write(
         `${JSON.stringify(
-          await handleSpawn({ target, agent, text, mode, model, title, from }),
+          await handleSpawn({
+            target,
+            agent,
+            text,
+            mode,
+            model,
+            title,
+            projectId,
+            cwd,
+            tags: tags.length > 0 ? tags : undefined,
+            hidden,
+            from,
+          }),
           null,
           2,
         )}\n`,

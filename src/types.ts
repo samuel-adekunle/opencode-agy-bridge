@@ -12,6 +12,7 @@ export interface PeerSummary {
   agent: AgentKind;
   sessionId: string;
   title: string;
+  projectId?: string;
   runState: string;
   archived: boolean;
   updatedAt?: string;

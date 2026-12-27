@@ -10,7 +10,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { getAgyPeer, listAgyPeers, readAgyMessages, sendAgyMessage } from "./agy";
+import {
+  createAgyConversation,
+  getAgyPeer,
+  listAgyPeers,
+  readAgyMessages,
+  sendAgyMessage,
+} from "./agy";
 import {
   buildAgyLink,
   buildOpenCodeLink,
@@ -550,6 +556,10 @@ export async function handleSpawn(
     mode?: string;
     model?: string;
     title?: string;
+    projectId?: string;
+    cwd?: string;
+    tags?: string[];
+    hidden?: boolean;
     from?: string;
   },
   deps: PeerDeps = {},
@@ -563,6 +573,7 @@ export async function handleSpawn(
     throw new Error(`Invalid mode: ${options.mode}`);
   }
   const spawnFn = resolveSpawnDetached(deps);
+  const effectiveCwd = options.cwd?.trim() || deps.cwd;
 
   if (options.target) {
     const ref = parsePeerTarget(options.target);
@@ -603,7 +614,7 @@ export async function handleSpawn(
         args.push("--model", options.model);
       }
       args.push(safePromptArg(text));
-      const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
+      const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, effectiveCwd);
       return {
         ok: spawned.ok,
         peer,
@@ -611,60 +622,51 @@ export async function handleSpawn(
         ...resolveSpawnResult(spawned, "opencode-cli-detached"),
       };
     }
-    if (!options.mode && !options.model) {
-      const sent = await sendAgyMessage(ref.sessionId, text, deps);
-      return {
-        ok: sent.delivered,
-        peer,
-        link: peer.link,
-        spawned: sent.delivered,
-        transport: "agy-daemon-rpc",
-        ...(sent.detail ? { detail: sent.detail } : {}),
-      };
-    }
-    const args = [
-      "--conversation",
-      ref.sessionId,
-      "--disable-slash-commands",
-      "--print-timeout",
-      "0",
-    ];
-    if (options.mode) {
-      args.push("--mode", options.mode);
-    }
-    if (options.model) {
-      args.push("--model", options.model);
-    }
-    args.push("-p", safePromptArg(text));
-    const spawned = await spawnFn(env.AGY_BIN || "agy", args);
+    const sent = await sendAgyMessage(ref.sessionId, text, deps, {
+      model: options.model,
+      mode: options.mode,
+    });
     return {
-      ok: spawned.ok,
+      ok: sent.delivered,
       peer,
       link: peer.link,
-      ...resolveSpawnResult(spawned, "agy-cli-detached"),
+      spawned: sent.delivered,
+      transport: "agy-daemon-rpc",
+      ...(sent.detail ? { detail: sent.detail } : {}),
     };
   }
 
   const agent = options.agent ?? "agy";
   if (agent === "agy") {
-    const args = ["--disable-slash-commands", "--print-timeout", "0"];
-    if (options.mode) {
-      args.push("--mode", options.mode);
+    const created = await createAgyConversation(
+      {
+        prompt: text,
+        title: options.title,
+        model: options.model,
+        mode: options.mode,
+        projectId: options.projectId,
+        cwd: effectiveCwd,
+        tags: options.tags,
+        hidden: options.hidden,
+      },
+      deps,
+    );
+    if (!created.ok) {
+      return {
+        ok: false,
+        peer: null,
+        spawned: false,
+        transport: "agy-daemon-rpc",
+        detail: created.error,
+      };
     }
-    if (options.model) {
-      args.push("--model", options.model);
-    }
-    args.push("-p", safePromptArg(text));
-    const spawned = await spawnFn(env.AGY_BIN || "agy", args);
     return {
-      ok: spawned.ok,
-      peer: null,
-      ...resolveSpawnResult(spawned, "agy-cli-detached"),
-      ...(spawned.ok
-        ? {
-            note: "New agy conversation started in the background; call peer.list to retrieve its ID and link.",
-          }
-        : {}),
+      ok: true,
+      peer: created.peer,
+      link: created.peer.link,
+      spawned: true,
+      transport: "agy-daemon-rpc",
+      ...(created.detail ? { detail: created.detail } : {}),
     };
   }
   const args = ["run"];
@@ -673,6 +675,9 @@ export async function handleSpawn(
   } else {
     args.push("--auto");
   }
+  if (options.hidden === true) {
+    args.push("--archived");
+  }
   if (options.title) {
     args.push("--title", options.title);
   }
@@ -680,7 +685,7 @@ export async function handleSpawn(
     args.push("--model", options.model);
   }
   args.push(safePromptArg(text));
-  const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
+  const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, effectiveCwd);
   return {
     ok: spawned.ok,
     peer: null,

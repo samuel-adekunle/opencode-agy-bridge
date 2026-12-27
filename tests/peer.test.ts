@@ -3,10 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  createAgyConversation,
+  DEFAULT_AGY_PROJECT_ID,
   extractAgyTranscriptMessages,
   extractLatestAgyTranscriptModel,
   listAgyPeers,
+  mapAgyModelDisplayName,
   resolveAgyDaemonEndpoint,
+  resolveAgyDefaultModel,
+  resolveAgyProjectId,
   sendAgyMessage,
 } from "../src/agy";
 import {
@@ -252,6 +257,175 @@ describe("agy daemon and transcript", () => {
     expect(unavailable.detail).toContain("unavailable");
   });
 
+  test("resolveAgyProjectId matches registered projects and falls back cleanly", () => {
+    const projectsDir = path.join(dir, "projects");
+    mkdirSync(projectsDir, { recursive: true });
+    writeFileSync(
+      path.join(projectsDir, "default-cli-project.json"),
+      JSON.stringify({ id: "default-cli-project", projectResources: {} }),
+    );
+    writeFileSync(
+      path.join(projectsDir, "outside.json"),
+      JSON.stringify({ id: "outside-of-project", projectResources: {} }),
+    );
+    writeFileSync(
+      path.join(projectsDir, "obsidian.json"),
+      JSON.stringify({
+        id: "proj-obsidian",
+        projectResources: {
+          resources: [
+            {
+              folderUri: "file:///home/samuel/Insync/user%40example.com/Google%20Drive/Obsidian",
+            },
+          ],
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(projectsDir, "parent.json"),
+      JSON.stringify({
+        id: "proj-parent",
+        projectResources: {
+          resources: [{ folderUri: "file:///home/samuel/repos" }],
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(projectsDir, "child.json"),
+      JSON.stringify({
+        id: "proj-child",
+        projectResources: {
+          resources: [{ gitFolder: { folderUri: "file:///home/samuel/repos/child" } }],
+        },
+      }),
+    );
+    const missingCfg = path.join(dir, "missing-bridge.json");
+    const baseDeps: PeerDeps = {
+      env: { OPENCODE_AGY_BRIDGE_CONFIG: missingCfg },
+      agyProjectsDir: projectsDir,
+    };
+    expect(
+      resolveAgyProjectId({ projectId: "explicit-id", cwd: "/home/samuel/repos" }, baseDeps),
+    ).toBe("explicit-id");
+    expect(
+      resolveAgyProjectId(
+        { cwd: "/home/samuel/Insync/user@example.com/Google Drive/Obsidian/06 — Travel" },
+        baseDeps,
+      ),
+    ).toBe("proj-obsidian");
+    expect(resolveAgyProjectId({ cwd: "/home/samuel/repos/child/src" }, baseDeps)).toBe(
+      "proj-child",
+    );
+    expect(resolveAgyProjectId({ cwd: "/home/samuel/repos/other" }, baseDeps)).toBe("proj-parent");
+    expect(resolveAgyProjectId({ cwd: "/home/samuel/unregistered" }, baseDeps)).toBe(
+      DEFAULT_AGY_PROJECT_ID,
+    );
+  });
+
+  test("resolveAgyDefaultModel checks env, bridge config, and settings.json", () => {
+    const settingsPath = path.join(dir, "settings.json");
+    const bridgeCfg = path.join(dir, "bridge.json");
+    writeFileSync(settingsPath, JSON.stringify({ model: "Orchestrator (Neon)" }));
+    expect(mapAgyModelDisplayName("Orchestrator (Neon)")).toBe("gemini-pro-orchestrator-neon");
+    expect(mapAgyModelDisplayName("Gemini Helium (High)")).toBe("gemini-helium-high");
+    expect(mapAgyModelDisplayName("gemini-4-neon-xhigh")).toBe("gemini-4-neon-xhigh");
+    expect(mapAgyModelDisplayName("Unknown Model Label")).toBeUndefined();
+
+    expect(
+      resolveAgyDefaultModel({
+        env: { OPENCODE_AGY_BRIDGE_CONFIG: path.join(dir, "missing.json") },
+        agySettingsPath: settingsPath,
+      }),
+    ).toBe("gemini-pro-orchestrator-neon");
+
+    writeFileSync(bridgeCfg, JSON.stringify({ defaultAgyModel: "gemini-helium-high" }));
+    expect(
+      resolveAgyDefaultModel({
+        env: { OPENCODE_AGY_BRIDGE_CONFIG: bridgeCfg },
+        agySettingsPath: settingsPath,
+      }),
+    ).toBe("gemini-helium-high");
+
+    expect(
+      resolveAgyDefaultModel({
+        env: {
+          OPENCODE_AGY_BRIDGE_CONFIG: bridgeCfg,
+          AGY_DEFAULT_MODEL: "Gemini Neon (High)",
+        },
+        agySettingsPath: settingsPath,
+      }),
+    ).toBe("gemini-4-neon-high");
+  });
+
+  test("createAgyConversation handles visible, hidden, plan mode, and missing daemon", async () => {
+    const info = path.join(dir, "cli-server.json");
+    const settingsPath = path.join(dir, "settings.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    writeFileSync(settingsPath, JSON.stringify({ model: "Orchestrator (Neon)" }));
+    const requests: Array<{ url: string; body: unknown }> = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      requests.push({ url, body });
+      if (url.endsWith("/CreateConversation")) {
+        return jsonResponse({
+          conversation: {
+            id: "conv-created",
+            metadata: { projectId: "default-cli-project" },
+            annotations: { title: "Check" },
+            state: { runState: "RUN_STATE_RUNNING" },
+          },
+        });
+      }
+      if (url.endsWith("/UpdateConversation")) {
+        return jsonResponse({});
+      }
+      return jsonResponse({}, 404);
+    }) as unknown as typeof fetch;
+    const deps: PeerDeps = {
+      env: {
+        AGY_REMOTE_INSTANCE_ID: "inst",
+        OPENCODE_AGY_BRIDGE_CONFIG: path.join(dir, "missing.json"),
+      },
+      agyDaemonInfoPath: info,
+      agyProjectsDir: path.join(dir, "missing-projects"),
+      agySettingsPath: settingsPath,
+      fetchFn,
+    };
+
+    const hidden = await createAgyConversation(
+      { prompt: "review this", title: "Check", mode: "plan", tags: ["audit"], hidden: true },
+      deps,
+    );
+    expect(hidden.ok).toBe(true);
+    if (hidden.ok) {
+      expect(hidden.peer.sessionId).toBe("conv-created");
+      expect(hidden.peer.projectId).toBe("default-cli-project");
+      expect(hidden.peer.archived).toBe(true);
+      expect(hidden.peer.link).toBe("https://antigravity.google.com/remote/r/inst/c/conv-created");
+    }
+    expect(requests[0]?.body).toEqual({
+      projectId: "default-cli-project",
+      title: "Check",
+      model: "gemini-pro-orchestrator-neon",
+      tags: ["audit"],
+      prompt: [{ text: "/plan review this" }],
+    });
+    expect(requests[1]?.body).toEqual({
+      conversationId: "conv-created",
+      annotations: { archived: true, tags: ["audit"] },
+    });
+
+    const down = await createAgyConversation(
+      { prompt: "hello" },
+      { ...deps, agyDaemonInfoPath: path.join(dir, "missing-daemon.json") },
+    );
+    expect(down.ok).toBe(false);
+    if (!down.ok) {
+      expect(down.error).toContain("unavailable");
+    }
+  });
+
   test("findAgyTranscriptMessages extracts only user/planner text", () => {
     const transcript = path.join(dir, "transcript.jsonl");
     const lines = [
@@ -368,7 +542,7 @@ describe("peer bridge core", () => {
     expect(res.link).toBe("https://antigravity.google.com/remote/r/inst/c/c1");
   });
 
-  test("handleRead reads OpenCode messages and strips reasoning/tool parts", async () => {
+  test("handleRead reads OpenCode messages newest-first API in chronological order", async () => {
     const svc = path.join(dir, "service.json");
     writeFileSync(svc, JSON.stringify({ url: "http://127.0.0.1:49374", password: "pw" }));
     const fetchFn = (async (input: string | URL | Request) => {
@@ -376,28 +550,34 @@ describe("peer bridge core", () => {
       if (url.endsWith("/api/session/ses_1/message")) {
         return jsonResponse({
           data: [
-            { type: "user", text: "hello", time: { created: 1000 } },
+            {
+              type: "assistant",
+              content: [{ type: "text", text: "msg 4 newest" }],
+              time: { created: 4000 },
+            },
+            { type: "user", text: "msg 3", time: { created: 3000 } },
             {
               type: "assistant",
               content: [
                 { type: "reasoning", text: "secret" },
-                { type: "text", text: "visible answer" },
+                { type: "text", text: "msg 2 visible" },
                 { type: "tool", text: "ignored" },
               ],
               time: { created: 2000 },
             },
             { type: "synthetic", text: "skip" },
+            { type: "user", text: "msg 1 oldest", time: { created: 1000 } },
           ],
         });
       }
       return jsonResponse({}, 404);
     }) as unknown as typeof fetch;
     const res = await handleRead(
-      { target: "ses_1", limit: 10 },
+      { target: "ses_1", limit: 2 },
       { env, fetchFn, opencodeServiceInfoPaths: [svc], resolvePeer, nowMs: () => nowMs },
     );
-    expect(res.messages.map((m) => m.text)).toEqual(["hello", "visible answer"]);
-    expect(res.total).toBe(2);
+    expect(res.messages.map((m) => m.text)).toEqual(["msg 3", "msg 4 newest"]);
+    expect(res.total).toBe(4);
   });
 
   test("handleSend accepts long messages, enforces cooldown, reply guard, and removes failed deliveries", async () => {
@@ -529,27 +709,92 @@ describe("peer bridge core", () => {
     expect(readState(statePaths(deps).statePath).messageLog.length).toBe(0);
   });
 
-  test("handleSpawn continues agy and opencode peers and launches new sessions", async () => {
-    const calls: Array<{ cmd: string; args: string[] }> = [];
+  test("handleSpawn uses daemon RPC for agy (never CLI) and passes --archived for hidden opencode", async () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    const calls: Array<{ cmd: string; args: string[]; cwd?: string }> = [];
+    const requests: Array<{ url: string; body: unknown }> = [];
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      requests.push({ url, body });
+      if (url.endsWith("/GetCascadeTrajectoryExecutorMetadatas")) {
+        return jsonResponse({
+          executorMetadata: [
+            { cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } } },
+          ],
+        });
+      }
+      if (url.endsWith("/SendUserCascadeMessage")) {
+        return jsonResponse({});
+      }
+      if (url.endsWith("/CreateConversation")) {
+        return jsonResponse({
+          conversation: {
+            id: "conv-new",
+            metadata: { projectId: "default-cli-project" },
+            annotations: { title: "New AGY" },
+            state: { runState: "RUN_STATE_RUNNING" },
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    }) as unknown as typeof fetch;
     const deps: PeerDeps = {
-      env,
+      env: { ...env, OPENCODE_AGY_BRIDGE_CONFIG: path.join(dir, "missing.json") },
       resolvePeer,
       nowMs: () => nowMs,
-      spawnDetached: (cmd, args) => {
-        calls.push({ cmd, args });
+      agyDaemonInfoPath: info,
+      agyProjectsDir: path.join(dir, "missing-projects"),
+      agySettingsPath: path.join(dir, "missing-settings.json"),
+      fetchFn,
+      spawnDetached: (cmd, args, cwd) => {
+        calls.push({ cmd, args, cwd });
         return { ok: true };
       },
     };
-    const agyRes = await handleSpawn({ target: "agy:c1", text: "continue", mode: "plan" }, deps);
+    const agyRes = await handleSpawn(
+      { target: "agy:c1", text: "continue", mode: "plan", model: "gemini-4-neon-high" },
+      deps,
+    );
+    expect(agyRes.ok).toBe(true);
     expect(agyRes.spawned).toBe(true);
-    expect(calls[0]?.cmd).toBe("agy");
-    expect(calls[0]?.args).toContain("--conversation");
-    expect(calls[0]?.args).toContain("plan");
+    expect(agyRes.transport).toBe("agy-daemon-rpc");
+    expect(calls.length).toBe(0);
+    expect(requests.find((r) => r.url.endsWith("/SendUserCascadeMessage"))?.body).toEqual({
+      cascadeId: "c1",
+      items: [{ text: "/plan continue" }],
+      cascadeConfig: { plannerConfig: { modelName: "gemini-4-neon-high" } },
+    });
 
-    const newRes = await handleSpawn({ agent: "opencode", text: "new task", title: "T" }, deps);
+    const newAgyRes = await handleSpawn(
+      { agent: "agy", text: "start", title: "New AGY", cwd: "/tmp/unregistered" },
+      deps,
+    );
+    expect(newAgyRes.ok).toBe(true);
+    expect(newAgyRes.transport).toBe("agy-daemon-rpc");
+    expect(newAgyRes.peer?.sessionId).toBe("conv-new");
+    expect(newAgyRes.link).toBe("https://antigravity.google.com/remote/r/inst/c/conv-new");
+    expect(calls.length).toBe(0);
+
+    const newAgyFail = await handleSpawn(
+      { agent: "agy", text: "start" },
+      { ...deps, agyDaemonInfoPath: path.join(dir, "missing-daemon.json") },
+    );
+    expect(newAgyFail.ok).toBe(false);
+    expect(newAgyFail.spawned).toBe(false);
+    expect(newAgyFail.transport).toBe("agy-daemon-rpc");
+    expect(calls.length).toBe(0);
+
+    const newRes = await handleSpawn(
+      { agent: "opencode", text: "new task", title: "T", cwd: "/tmp/oc-dir", hidden: true },
+      deps,
+    );
     expect(newRes.peer).toBeNull();
-    expect(calls[1]?.cmd).toBe("opencode");
-    expect(calls[1]?.args).toContain("--title");
+    expect(calls[0]?.cmd).toBe("opencode");
+    expect(calls[0]?.args).toContain("--archived");
+    expect(calls[0]?.args).toContain("--title");
+    expect(calls[0]?.cwd).toBe("/tmp/oc-dir");
 
     await expect(handleSpawn({ text: "bad", mode: "nope" }, deps)).rejects.toThrow("Invalid mode");
 

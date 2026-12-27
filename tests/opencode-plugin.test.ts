@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createPeerBridgePlugin } from "../src/opencode";
@@ -137,13 +137,39 @@ describe("OpenCode opencode-agy-bridge plugin", () => {
     await cleanup?.();
   });
 
-  test("peer_spawn continues a target agy conversation via injected spawn", async () => {
-    const calls: Array<{ cmd: string; args: string[] }> = [];
+  test("peer_spawn continues a target agy conversation via daemon RPC and never spawns CLI", async () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    const requests: Array<{ url: string; body: unknown }> = [];
+    let spawnCalls = 0;
     const mock = makeMockCtx();
     const plugin = createPeerBridgePlugin({
       deps: makeDeps({
-        spawnDetached: (cmd, args) => {
-          calls.push({ cmd, args });
+        agyDaemonInfoPath: info,
+        fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          requests.push({ url, body });
+          if (url.endsWith("/GetCascadeTrajectoryExecutorMetadatas")) {
+            return new Response(
+              JSON.stringify({
+                executorMetadata: [
+                  { cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } } },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.endsWith("/SendUserCascadeMessage")) {
+            return new Response(JSON.stringify({}), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response("{}", { status: 404 });
+        }) as unknown as typeof fetch,
+        spawnDetached: () => {
+          spawnCalls++;
           return { ok: true };
         },
       }),
@@ -155,9 +181,80 @@ describe("OpenCode opencode-agy-bridge plugin", () => {
       { sessionID: "ses_root" },
     );
     expect(result?.content).toContain('"spawned": true');
-    expect(calls[0]?.cmd).toBe("agy");
-    expect(calls[0]?.args).toContain("--conversation");
-    expect(calls[0]?.args).toContain("c1");
+    expect(result?.content).toContain('"transport": "agy-daemon-rpc"');
+    expect(spawnCalls).toBe(0);
+    const sendReq = requests.find((r) => r.url.endsWith("/SendUserCascadeMessage"));
+    expect(sendReq?.body).toEqual({
+      cascadeId: "c1",
+      items: [{ text: "/plan run tests" }],
+      cascadeConfig: { plannerConfig: { modelName: "gemini-helium-medium" } },
+    });
+    await cleanup?.();
+  });
+
+  test("peer_spawn forwards projectId, cwd, tags, and hidden for new agy conversation", async () => {
+    const info = path.join(dir, "cli-server.json");
+    writeFileSync(info, JSON.stringify({ pid: process.pid, port: 43123, csrfToken: "tok" }));
+    const requests: Array<{ url: string; body: unknown }> = [];
+    const mock = makeMockCtx();
+    const plugin = createPeerBridgePlugin({
+      deps: makeDeps({
+        agyDaemonInfoPath: info,
+        agySettingsPath: path.join(dir, "missing-settings.json"),
+        fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          requests.push({ url, body });
+          if (url.endsWith("/CreateConversation")) {
+            return new Response(
+              JSON.stringify({
+                conversation: {
+                  id: "conv-new",
+                  metadata: { projectId: "proj-123" },
+                  annotations: { title: "Audit" },
+                  state: { runState: "RUN_STATE_RUNNING" },
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.endsWith("/UpdateConversation")) {
+            return new Response(JSON.stringify({}), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response("{}", { status: 404 });
+        }) as unknown as typeof fetch,
+      }),
+    });
+    const cleanup = await plugin.setup(mock.ctx);
+    const spawnTool = mock.tools.get("peer_spawn");
+    const result = await spawnTool?.execute(
+      {
+        agent: "agy",
+        text: "check diff",
+        title: "Audit",
+        projectId: "proj-123",
+        cwd: "/work/repo",
+        tags: ["audit"],
+        hidden: true,
+      },
+      { sessionID: "ses_root" },
+    );
+    expect(result?.content).toContain('"sessionId": "conv-new"');
+    expect(result?.content).toContain('"archived": true');
+    expect(result?.content).toContain("https://antigravity.google.com/remote/r/inst/c/conv-new");
+    expect(requests[0]?.body).toEqual({
+      projectId: "proj-123",
+      title: "Audit",
+      tags: ["audit"],
+      prompt: [{ text: "check diff" }],
+    });
+    expect(requests[1]?.body).toEqual({
+      conversationId: "conv-new",
+      annotations: { archived: true, tags: ["audit"] },
+    });
     await cleanup?.();
   });
 });

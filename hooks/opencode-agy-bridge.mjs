@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 // src/agy.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readdirSync, readFileSync as readFileSync2 } from "node:fs";
 import path3 from "node:path";
+import { fileURLToPath } from "node:url";
 
 // src/config.ts
 import { readFileSync } from "node:fs";
@@ -19,11 +20,19 @@ function readBridgeConfig(env = process.env, configPath = env.OPENCODE_AGY_BRIDG
     const config = {};
     const opencodeUrl = asString(raw.opencodeUrl).trim();
     const agyInstanceId = asString(raw.agyInstanceId).trim();
+    const defaultAgyProjectId = asString(raw.defaultAgyProjectId).trim();
+    const defaultAgyModel = asString(raw.defaultAgyModel).trim();
     if (opencodeUrl) {
       config.opencodeUrl = opencodeUrl;
     }
     if (agyInstanceId) {
       config.agyInstanceId = agyInstanceId;
+    }
+    if (defaultAgyProjectId) {
+      config.defaultAgyProjectId = defaultAgyProjectId;
+    }
+    if (defaultAgyModel) {
+      config.defaultAgyModel = defaultAgyModel;
     }
     return config;
   } catch {
@@ -243,6 +252,20 @@ function defaultAgyDaemonInfoPath(env = process.env) {
   }
   return path2.join(os2.homedir(), ".gemini", "antigravity-cli", "daemon", "cli-server.json");
 }
+function defaultAgyProjectsDir(env = process.env) {
+  const configured = env.AGY_PROJECTS_DIR?.trim();
+  if (configured) {
+    return configured;
+  }
+  return path2.join(os2.homedir(), ".gemini", "config", "projects");
+}
+function defaultAgySettingsPath(env = process.env) {
+  const configured = env.AGY_SETTINGS_PATH?.trim();
+  if (configured) {
+    return configured;
+  }
+  return path2.join(os2.homedir(), ".gemini", "antigravity-cli", "settings.json");
+}
 function defaultOpenCodeServiceInfoPaths(env = process.env) {
   const configured = env.OPENCODE_SERVICE_INFO_PATH?.trim();
   if (configured) {
@@ -257,7 +280,34 @@ function defaultOpenCodeServiceInfoPaths(env = process.env) {
 // src/agy.ts
 var DEFAULT_AGY_HTTP_TIMEOUT_MS = 1500;
 var DEFAULT_AGY_SEND_TIMEOUT_MS = 1e4;
+var DEFAULT_AGY_PROJECT_ID = "default-cli-project";
 var LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+var IGNORED_PROJECT_IDS = new Set([DEFAULT_AGY_PROJECT_ID, "outside-of-project"]);
+var AGY_MODEL_DISPLAY_MAP = {
+  "orchestrator (neon)": "gemini-pro-orchestrator-neon",
+  "orchestrator (carbon)": "gemini-pro-orchestrator",
+  "gemini neon (high)": "gemini-4-neon-high",
+  "gemini neon (xhigh)": "gemini-4-neon-xhigh",
+  "gemini neon (medium)": "gemini-4-neon-medium",
+  "gemini neon (low)": "gemini-4-neon-low",
+  "gemini helium (high)": "gemini-helium-high",
+  "gemini helium (xhigh)": "gemini-helium-xhigh",
+  "gemini helium (medium)": "gemini-helium-medium",
+  "gemini helium (low)": "gemini-helium-low",
+  "gemini hydrogen (high)": "gemini-4-hydrogen-high",
+  "gemini hydrogen (xhigh)": "gemini-4-hydrogen-xhigh",
+  "gemini hydrogen (medium)": "gemini-4-hydrogen-medium",
+  "gemini hydrogen (low)": "gemini-4-hydrogen-low",
+  "gemini carbon (high)": "gemini-4-carbon-high",
+  "gemini carbon (medium)": "gemini-4-carbon-medium",
+  "gemini carbon (low)": "gemini-4-carbon-low",
+  "claude opus 5.5 (high)": "claude-opus-5-5-high",
+  "claude opus 5.5 (medium)": "claude-opus-5-5-medium",
+  "claude opus 5.5 (low)": "claude-opus-5-5-low",
+  "claude sonnet 5.5 (high)": "claude-sonnet-5-5-high",
+  "claude sonnet 5.5 (medium)": "claude-sonnet-5-5-medium",
+  "claude sonnet 5.5 (low)": "claude-sonnet-5-5-low"
+};
 function parseLoopbackBaseUrl(rawAddr) {
   const candidate = rawAddr.includes("://") ? rawAddr : `http://${rawAddr}`;
   let url;
@@ -377,6 +427,7 @@ function normalizeAgyConversation(raw, deps = {}) {
   const annotations = isRecord(raw.annotations) ? raw.annotations : {};
   const state = isRecord(raw.state) ? raw.state : {};
   const title = asString(annotations.title).trim() || asString(state.summary).trim() || sessionId;
+  const projectId = asString(metadata.projectId).trim();
   const archived = annotations.archived === true;
   const updatedAt = asString(state.updateTime).trim() || asString(metadata.createTime).trim() || undefined;
   const summary = {
@@ -384,6 +435,7 @@ function normalizeAgyConversation(raw, deps = {}) {
     agent: "agy",
     sessionId,
     title,
+    ...projectId ? { projectId } : {},
     runState: normalizeRunState(asString(state.runState)),
     archived,
     link: buildAgyLink(sessionId, env, deps.agyConfigPath, deps.agyInstanceId)
@@ -522,7 +574,180 @@ async function getAgyActiveCascadeConfig(sessionId, deps = {}) {
   }
   return { ok: true };
 }
-async function sendAgyMessage(sessionId, text, deps = {}) {
+function extractFolderPathFromUri(rawUri) {
+  try {
+    const parsed = new URL(rawUri);
+    if (parsed.protocol !== "file:") {
+      return null;
+    }
+    return path3.resolve(fileURLToPath(parsed));
+  } catch {
+    return null;
+  }
+}
+function resolveAgyProjectId(options = {}, deps = {}) {
+  const explicit = options.projectId?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const env = resolveEnv(deps);
+  const cwd = options.cwd?.trim();
+  if (cwd) {
+    const normCwd = path3.resolve(cwd);
+    const projectsDir = deps.agyProjectsDir ?? defaultAgyProjectsDir(env);
+    let bestId = "";
+    let bestLen = -1;
+    try {
+      const entries = readdirSync(projectsDir);
+      for (const entry of entries) {
+        if (!entry.endsWith(".json")) {
+          continue;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(readFileSync2(path3.join(projectsDir, entry), "utf8"));
+        } catch {
+          continue;
+        }
+        if (!isRecord(parsed)) {
+          continue;
+        }
+        const id = asString(parsed.id).trim();
+        if (!id || IGNORED_PROJECT_IDS.has(id)) {
+          continue;
+        }
+        const projectResources = isRecord(parsed.projectResources) ? parsed.projectResources : {};
+        const resources = Array.isArray(projectResources.resources) ? projectResources.resources : [];
+        for (const item of resources) {
+          if (!isRecord(item)) {
+            continue;
+          }
+          const gitFolder = isRecord(item.gitFolder) ? item.gitFolder : {};
+          const uri = asString(item.folderUri).trim() || asString(gitFolder.folderUri).trim();
+          if (!uri) {
+            continue;
+          }
+          const normFolder = extractFolderPathFromUri(uri);
+          if (!normFolder) {
+            continue;
+          }
+          const prefix = normFolder.endsWith(path3.sep) ? normFolder : `${normFolder}${path3.sep}`;
+          if (normCwd === normFolder || normCwd.startsWith(prefix)) {
+            if (normFolder.length > bestLen) {
+              bestLen = normFolder.length;
+              bestId = id;
+            }
+          }
+        }
+      }
+    } catch {}
+    if (bestId) {
+      return bestId;
+    }
+  }
+  const fromEnv = env.AGY_DEFAULT_PROJECT_ID?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  const fromConfig = readBridgeConfig(env, env.OPENCODE_AGY_BRIDGE_CONFIG?.trim()).defaultAgyProjectId;
+  if (fromConfig) {
+    return fromConfig;
+  }
+  return DEFAULT_AGY_PROJECT_ID;
+}
+function mapAgyModelDisplayName(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return;
+  }
+  const mapped = AGY_MODEL_DISPLAY_MAP[trimmed.toLowerCase()];
+  if (mapped) {
+    return mapped;
+  }
+  if (/^[a-z0-9][a-z0-9._-]*$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return;
+}
+function resolveAgyDefaultModel(deps = {}) {
+  const env = resolveEnv(deps);
+  const fromEnv = env.AGY_DEFAULT_MODEL?.trim();
+  if (fromEnv) {
+    return mapAgyModelDisplayName(fromEnv) ?? fromEnv;
+  }
+  const fromConfig = readBridgeConfig(env, env.OPENCODE_AGY_BRIDGE_CONFIG?.trim()).defaultAgyModel;
+  if (fromConfig) {
+    return mapAgyModelDisplayName(fromConfig) ?? fromConfig;
+  }
+  const settingsPath = deps.agySettingsPath ?? defaultAgySettingsPath(env);
+  try {
+    const parsed = JSON.parse(readFileSync2(settingsPath, "utf8"));
+    if (isRecord(parsed)) {
+      return mapAgyModelDisplayName(asString(parsed.model));
+    }
+  } catch {}
+  return;
+}
+function formatAgyModePrompt(text, mode) {
+  if (mode === "plan") {
+    return /^\/plan(?:\s|$)/.test(text.trimStart()) ? text : `/plan ${text}`;
+  }
+  return text;
+}
+async function updateAgyConversation(conversationId, annotations, deps = {}) {
+  const res = await agyRpc("UpdateConversation", { conversationId, annotations }, deps, DEFAULT_AGY_SEND_TIMEOUT_MS);
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+  return { ok: true };
+}
+async function createAgyConversation(options, deps = {}) {
+  if (resolveAgyDaemonEndpoint(deps) === null) {
+    return { ok: false, error: "Antigravity daemon endpoint unavailable" };
+  }
+  const projectId = resolveAgyProjectId({ projectId: options.projectId, cwd: options.cwd ?? deps.cwd }, deps);
+  const model = options.model?.trim() || resolveAgyDefaultModel(deps);
+  const tags = options.tags?.map((tag) => tag.trim()).filter(Boolean);
+  const formattedPrompt = formatAgyModePrompt(options.prompt, options.mode);
+  const body = {
+    projectId,
+    prompt: [{ text: formattedPrompt }]
+  };
+  const title = options.title?.trim();
+  if (title) {
+    body.title = title;
+  }
+  if (model) {
+    body.model = model;
+  }
+  if (tags && tags.length > 0) {
+    body.tags = tags;
+  }
+  const res = await agyRpc("CreateConversation", body, deps, DEFAULT_AGY_SEND_TIMEOUT_MS);
+  if (!res.ok) {
+    return { ok: false, error: res.error };
+  }
+  const rawConv = isRecord(res.data) && isRecord(res.data.conversation) ? res.data.conversation : res.data;
+  const peer = normalizeAgyConversation(rawConv, deps);
+  if (!peer) {
+    return { ok: false, error: "agy CreateConversation returned no conversation id" };
+  }
+  let detail;
+  if (options.hidden === true) {
+    const annotations = { archived: true };
+    if (tags && tags.length > 0) {
+      annotations.tags = tags;
+    }
+    const archiveRes = await updateAgyConversation(peer.sessionId, annotations, deps);
+    if (archiveRes.ok) {
+      peer.archived = true;
+    } else {
+      detail = `Conversation created, but failed to archive: ${archiveRes.error ?? "unknown error"}`;
+    }
+  }
+  return { ok: true, peer, ...detail ? { detail } : {} };
+}
+async function sendAgyMessage(sessionId, text, deps = {}, options = {}) {
   if (resolveAgyDaemonEndpoint(deps) === null) {
     return { delivered: false, detail: "Antigravity daemon endpoint unavailable" };
   }
@@ -533,8 +758,14 @@ async function sendAgyMessage(sessionId, text, deps = {}) {
       detail: `Unable to read active agy cascade config: ${configRes.error}`
     };
   }
+  const requestedModel = options.model?.trim();
   let cascadeConfig = configRes.config;
-  if (!cascadeConfig) {
+  if (requestedModel) {
+    const plannerConfig = cascadeConfig && isRecord(cascadeConfig.plannerConfig) ? cascadeConfig.plannerConfig : {};
+    if (asString(plannerConfig.modelName).trim() !== requestedModel) {
+      cascadeConfig = { plannerConfig: { modelName: requestedModel } };
+    }
+  } else if (!cascadeConfig) {
     const safeSessionId = validateBrainSessionId(sessionId);
     const env = resolveEnv(deps);
     const brainDir = deps.agyBrainDir ?? defaultAgyBrainDir(env);
@@ -546,7 +777,7 @@ async function sendAgyMessage(sessionId, text, deps = {}) {
   }
   const body = {
     cascadeId: sessionId,
-    items: [{ text }]
+    items: [{ text: formatAgyModePrompt(text, options.mode) }]
   };
   if (cascadeConfig) {
     body.cascadeConfig = cascadeConfig;
@@ -839,8 +1070,9 @@ function messageText(rec, type) {
   return "";
 }
 function extractOpenCodeMessages(rows) {
-  const messages = [];
-  for (const row of rows) {
+  const entries = [];
+  for (let i = 0;i < rows.length; i++) {
+    const row = rows[i];
     if (!isRecord(row)) {
       continue;
     }
@@ -854,13 +1086,17 @@ function extractOpenCodeMessages(rows) {
     }
     const time = isRecord(row.time) ? row.time : {};
     const created = asNumber(time.created);
+    const hasCreated = Number.isFinite(created);
     const message = { role: type, text };
-    if (Number.isFinite(created)) {
+    if (hasCreated) {
       message.ts = new Date(created).toISOString();
     }
-    messages.push(message);
+    entries.push({ message, created: hasCreated ? created : null, index: i });
   }
-  return messages;
+  if (entries.length > 1 && entries.every((entry) => entry.created !== null)) {
+    entries.sort((a, b) => a.created - b.created || a.index - b.index);
+  }
+  return entries.map((entry) => entry.message);
 }
 async function readOpenCodeMessages(sessionId, options = {}, deps = {}) {
   const res = await opencodeGet(`/api/session/${encodeURIComponent(sessionId)}/message`, deps);
@@ -1293,6 +1529,7 @@ async function handleSpawn(options, deps = {}) {
     throw new Error(`Invalid mode: ${options.mode}`);
   }
   const spawnFn = resolveSpawnDetached(deps);
+  const effectiveCwd = options.cwd?.trim() || deps.cwd;
   if (options.target) {
     const ref = parsePeerTarget(options.target);
     if (!ref) {
@@ -1322,75 +1559,65 @@ async function handleSpawn(options, deps = {}) {
           };
         }
       }
-      const args3 = ["run", "--session", ref.sessionId];
+      const args2 = ["run", "--session", ref.sessionId];
       if (options.mode === "plan") {
-        args3.push("--agent", "plan");
+        args2.push("--agent", "plan");
       } else {
-        args3.push("--auto");
+        args2.push("--auto");
       }
       if (options.model) {
-        args3.push("--model", options.model);
+        args2.push("--model", options.model);
       }
-      args3.push(safePromptArg(text));
-      const spawned3 = await spawnFn(env.OPENCODE_BIN || "opencode", args3, deps.cwd);
+      args2.push(safePromptArg(text));
+      const spawned2 = await spawnFn(env.OPENCODE_BIN || "opencode", args2, effectiveCwd);
       return {
-        ok: spawned3.ok,
+        ok: spawned2.ok,
         peer,
         link: peer.link,
-        ...resolveSpawnResult(spawned3, "opencode-cli-detached")
+        ...resolveSpawnResult(spawned2, "opencode-cli-detached")
       };
     }
-    if (!options.mode && !options.model) {
-      const sent = await sendAgyMessage(ref.sessionId, text, deps);
-      return {
-        ok: sent.delivered,
-        peer,
-        link: peer.link,
-        spawned: sent.delivered,
-        transport: "agy-daemon-rpc",
-        ...sent.detail ? { detail: sent.detail } : {}
-      };
-    }
-    const args2 = [
-      "--conversation",
-      ref.sessionId,
-      "--disable-slash-commands",
-      "--print-timeout",
-      "0"
-    ];
-    if (options.mode) {
-      args2.push("--mode", options.mode);
-    }
-    if (options.model) {
-      args2.push("--model", options.model);
-    }
-    args2.push("-p", safePromptArg(text));
-    const spawned2 = await spawnFn(env.AGY_BIN || "agy", args2);
+    const sent = await sendAgyMessage(ref.sessionId, text, deps, {
+      model: options.model,
+      mode: options.mode
+    });
     return {
-      ok: spawned2.ok,
+      ok: sent.delivered,
       peer,
       link: peer.link,
-      ...resolveSpawnResult(spawned2, "agy-cli-detached")
+      spawned: sent.delivered,
+      transport: "agy-daemon-rpc",
+      ...sent.detail ? { detail: sent.detail } : {}
     };
   }
   const agent = options.agent ?? "agy";
   if (agent === "agy") {
-    const args2 = ["--disable-slash-commands", "--print-timeout", "0"];
-    if (options.mode) {
-      args2.push("--mode", options.mode);
+    const created = await createAgyConversation({
+      prompt: text,
+      title: options.title,
+      model: options.model,
+      mode: options.mode,
+      projectId: options.projectId,
+      cwd: effectiveCwd,
+      tags: options.tags,
+      hidden: options.hidden
+    }, deps);
+    if (!created.ok) {
+      return {
+        ok: false,
+        peer: null,
+        spawned: false,
+        transport: "agy-daemon-rpc",
+        detail: created.error
+      };
     }
-    if (options.model) {
-      args2.push("--model", options.model);
-    }
-    args2.push("-p", safePromptArg(text));
-    const spawned2 = await spawnFn(env.AGY_BIN || "agy", args2);
     return {
-      ok: spawned2.ok,
-      peer: null,
-      ...resolveSpawnResult(spawned2, "agy-cli-detached"),
-      ...spawned2.ok ? {
-        note: "New agy conversation started in the background; call peer.list to retrieve its ID and link."
-      } : {}
+      ok: true,
+      peer: created.peer,
+      link: created.peer.link,
+      spawned: true,
+      transport: "agy-daemon-rpc",
+      ...created.detail ? { detail: created.detail } : {}
     };
   }
   const args = ["run"];
@@ -1399,6 +1626,9 @@ async function handleSpawn(options, deps = {}) {
   } else {
     args.push("--auto");
   }
+  if (options.hidden === true) {
+    args.push("--archived");
+  }
   if (options.title) {
     args.push("--title", options.title);
   }
@@ -1406,7 +1636,7 @@ async function handleSpawn(options, deps = {}) {
     args.push("--model", options.model);
   }
   args.push(safePromptArg(text));
-  const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, deps.cwd);
+  const spawned = await spawnFn(env.OPENCODE_BIN || "opencode", args, effectiveCwd);
   return {
     ok: spawned.ok,
     peer: null,
@@ -1427,8 +1657,8 @@ Commands (print JSON to stdout):
                                         Read recent messages from a peer
   send <agent:id> <text...> [--from <agent:id>] [--kind request|delta|reply|notify]
                                         Send a guarded peer message
-  spawn [--target <agent:id>] [--agent agy|opencode] [--mode plan|accept-edits|auto] [--model M] [--title T] <text...>
-                                        Continue a peer turn or launch a new background session
+  spawn [--target <agent:id>] [--agent agy|opencode] [--mode plan|accept-edits|auto] [--model M] [--title T] [--project ID] [--cwd DIR] [--tag TAG]... [--hidden] <text...>
+                                        Continue a peer turn or launch a new session on the daemon/harness
   status                                Show bridge state and endpoint availability
   --help, -h                            Show this help text
 `;
@@ -1558,6 +1788,10 @@ async function runCli(argv) {
       let mode;
       let model;
       let title;
+      let projectId;
+      let cwd;
+      const tags = [];
+      let hidden = false;
       let from;
       const textParts = [];
       for (let i = 0;i < rest.length; i++) {
@@ -1585,6 +1819,20 @@ async function runCli(argv) {
           const parsed = takeFlagValue(rest, i, "--title");
           title = parsed.value;
           i = parsed.next;
+        } else if (arg === "--project" || arg.startsWith("--project=")) {
+          const parsed = takeFlagValue(rest, i, "--project");
+          projectId = parsed.value;
+          i = parsed.next;
+        } else if (arg === "--cwd" || arg.startsWith("--cwd=")) {
+          const parsed = takeFlagValue(rest, i, "--cwd");
+          cwd = parsed.value;
+          i = parsed.next;
+        } else if (arg === "--tag" || arg.startsWith("--tag=")) {
+          const parsed = takeFlagValue(rest, i, "--tag");
+          tags.push(parsed.value);
+          i = parsed.next;
+        } else if (arg === "--hidden") {
+          hidden = true;
         } else if (arg === "--from" || arg.startsWith("--from=")) {
           const parsed = takeFlagValue(rest, i, "--from");
           from = parsed.value;
@@ -1599,7 +1847,19 @@ async function runCli(argv) {
       if (!text) {
         throw new Error("spawn requires non-empty prompt text");
       }
-      process.stdout.write(`${JSON.stringify(await handleSpawn({ target, agent, text, mode, model, title, from }), null, 2)}
+      process.stdout.write(`${JSON.stringify(await handleSpawn({
+        target,
+        agent,
+        text,
+        mode,
+        model,
+        title,
+        projectId,
+        cwd,
+        tags: tags.length > 0 ? tags : undefined,
+        hidden,
+        from
+      }), null, 2)}
 `);
       return 0;
     }
