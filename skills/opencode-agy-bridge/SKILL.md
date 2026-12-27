@@ -39,7 +39,7 @@ node "$HOME/.gemini/config/plugins/opencode-agy-bridge/hooks/opencode-agy-bridge
 - Continuing an existing `agy` conversation always uses `SendUserCascadeMessage` on the live daemon (including `mode: "plan"` via `/plan ` prefix and optional `model` overrides) and fails closed if the daemon is unavailable.
 - Project routing auto-matches `cwd` against registered `~/.gemini/config/projects/*.json` entries (longest prefix, ignoring `default-cli-project` and `outside-of-project`), falling back to `default-cli-project` unless `projectId` or `AGY_DEFAULT_PROJECT_ID` is set.
 - Default model falls back to `AGY_DEFAULT_MODEL`, bridge config `defaultAgyModel`, or `~/.gemini/antigravity-cli/settings.json` (`model` mapped from display name).
-- Pass `--hidden` (`hidden: true`) to archive a new `agy` conversation immediately via `UpdateConversation` or pass `--archived` to a new OpenCode run so ephemeral threads stay out of the active sidebar.
+- Pass `--hidden` (`hidden: true`) to create an idle `agy` conversation, archive it via `UpdateConversation`, and then send the initial prompt via `SendUserCascadeMessage` (avoiding cancellation while running and keeping it out of the sidebar), or pass `--archived` to a new OpenCode run.
 
 ## Deep Links
 

@@ -212,13 +212,19 @@ describe("OpenCode opencode-agy-bridge plugin", () => {
                   id: "conv-new",
                   metadata: { projectId: "proj-123" },
                   annotations: { title: "Audit" },
-                  state: { runState: "RUN_STATE_RUNNING" },
+                  state: { runState: "RUN_STATE_IDLE" },
                 },
               }),
               { status: 200, headers: { "Content-Type": "application/json" } },
             );
           }
           if (url.endsWith("/UpdateConversation")) {
+            return new Response(JSON.stringify({}), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (url.endsWith("/SendUserCascadeMessage")) {
             return new Response(JSON.stringify({}), {
               status: 200,
               headers: { "Content-Type": "application/json" },
@@ -245,15 +251,21 @@ describe("OpenCode opencode-agy-bridge plugin", () => {
     expect(result?.content).toContain('"sessionId": "conv-new"');
     expect(result?.content).toContain('"archived": true');
     expect(result?.content).toContain("https://antigravity.google.com/remote/r/inst/c/conv-new");
+    expect(requests[0]?.url).toEndWith("/CreateConversation");
     expect(requests[0]?.body).toEqual({
       projectId: "proj-123",
       title: "Audit",
       tags: ["audit"],
-      prompt: [{ text: "check diff" }],
     });
+    expect(requests[1]?.url).toEndWith("/UpdateConversation");
     expect(requests[1]?.body).toEqual({
       conversationId: "conv-new",
       annotations: { archived: true, tags: ["audit"] },
+    });
+    expect(requests[2]?.url).toEndWith("/SendUserCascadeMessage");
+    expect(requests[2]?.body).toEqual({
+      cascadeId: "conv-new",
+      items: [{ text: "check diff" }],
     });
     await cleanup?.();
   });

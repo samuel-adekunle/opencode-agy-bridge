@@ -710,9 +710,11 @@ async function createAgyConversation(options, deps = {}) {
   const tags = options.tags?.map((tag) => tag.trim()).filter(Boolean);
   const formattedPrompt = formatAgyModePrompt(options.prompt, options.mode);
   const body = {
-    projectId,
-    prompt: [{ text: formattedPrompt }]
+    projectId
   };
+  if (options.hidden !== true) {
+    body.prompt = [{ text: formattedPrompt }];
+  }
   const title = options.title?.trim();
   if (title) {
     body.title = title;
@@ -732,20 +734,36 @@ async function createAgyConversation(options, deps = {}) {
   if (!peer) {
     return { ok: false, error: "agy CreateConversation returned no conversation id" };
   }
-  let detail;
   if (options.hidden === true) {
     const annotations = { archived: true };
     if (tags && tags.length > 0) {
       annotations.tags = tags;
     }
     const archiveRes = await updateAgyConversation(peer.sessionId, annotations, deps);
-    if (archiveRes.ok) {
-      peer.archived = true;
-    } else {
-      detail = `Conversation created, but failed to archive: ${archiveRes.error ?? "unknown error"}`;
+    if (!archiveRes.ok) {
+      return {
+        ok: false,
+        error: `Conversation created, but failed to archive before launch: ${archiveRes.error ?? "unknown error"}`
+      };
     }
+    peer.archived = true;
+    const sendBody = {
+      cascadeId: peer.sessionId,
+      items: [{ text: formattedPrompt }]
+    };
+    if (model) {
+      sendBody.cascadeConfig = { plannerConfig: { modelName: model } };
+    }
+    const sendRes = await agyLanguageServerRpc("SendUserCascadeMessage", sendBody, deps, DEFAULT_AGY_SEND_TIMEOUT_MS);
+    if (!sendRes.ok) {
+      return {
+        ok: false,
+        error: `Conversation archived, but failed to send initial prompt: ${sendRes.error}`
+      };
+    }
+    peer.runState = "running";
   }
-  return { ok: true, peer, ...detail ? { detail } : {} };
+  return { ok: true, peer };
 }
 async function sendAgyMessage(sessionId, text, deps = {}, options = {}) {
   if (resolveAgyDaemonEndpoint(deps) === null) {

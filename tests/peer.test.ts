@@ -373,11 +373,14 @@ describe("agy daemon and transcript", () => {
             id: "conv-created",
             metadata: { projectId: "default-cli-project" },
             annotations: { title: "Check" },
-            state: { runState: "RUN_STATE_RUNNING" },
+            state: { runState: "RUN_STATE_IDLE" },
           },
         });
       }
       if (url.endsWith("/UpdateConversation")) {
+        return jsonResponse({});
+      }
+      if (url.endsWith("/SendUserCascadeMessage")) {
         return jsonResponse({});
       }
       return jsonResponse({}, 404);
@@ -402,19 +405,85 @@ describe("agy daemon and transcript", () => {
       expect(hidden.peer.sessionId).toBe("conv-created");
       expect(hidden.peer.projectId).toBe("default-cli-project");
       expect(hidden.peer.archived).toBe(true);
+      expect(hidden.peer.runState).toBe("running");
       expect(hidden.peer.link).toBe("https://antigravity.google.com/remote/r/inst/c/conv-created");
     }
+    expect(requests[0]?.url).toEndWith("/CreateConversation");
     expect(requests[0]?.body).toEqual({
       projectId: "default-cli-project",
       title: "Check",
       model: "gemini-pro-orchestrator-neon",
       tags: ["audit"],
-      prompt: [{ text: "/plan review this" }],
     });
+    expect(requests[1]?.url).toEndWith("/UpdateConversation");
     expect(requests[1]?.body).toEqual({
       conversationId: "conv-created",
       annotations: { archived: true, tags: ["audit"] },
     });
+    expect(requests[2]?.url).toEndWith("/SendUserCascadeMessage");
+    expect(requests[2]?.body).toEqual({
+      cascadeId: "conv-created",
+      items: [{ text: "/plan review this" }],
+      cascadeConfig: { plannerConfig: { modelName: "gemini-pro-orchestrator-neon" } },
+    });
+
+    const visibleReqs: Array<{ url: string; body: unknown }> = [];
+    const visible = await createAgyConversation(
+      { prompt: "visible prompt", title: "Visible" },
+      {
+        ...deps,
+        fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          visibleReqs.push({ url, body });
+          return jsonResponse({
+            conversation: {
+              id: "conv-vis",
+              metadata: { projectId: "default-cli-project" },
+              annotations: { title: "Visible" },
+              state: { runState: "RUN_STATE_RUNNING" },
+            },
+          });
+        }) as unknown as typeof fetch,
+      },
+    );
+    expect(visible.ok).toBe(true);
+    expect(visibleReqs.length).toBe(1);
+    expect(visibleReqs[0]?.body).toEqual({
+      projectId: "default-cli-project",
+      title: "Visible",
+      model: "gemini-pro-orchestrator-neon",
+      prompt: [{ text: "visible prompt" }],
+    });
+
+    let sendCalledOnArchiveFail = false;
+    const archiveFail = await createAgyConversation(
+      { prompt: "must stay hidden", hidden: true },
+      {
+        ...deps,
+        fetchFn: (async (input: string | URL | Request) => {
+          const url = String(input);
+          if (url.endsWith("/CreateConversation")) {
+            return jsonResponse({
+              conversation: {
+                id: "conv-fail",
+                metadata: { projectId: "default-cli-project" },
+                state: { runState: "RUN_STATE_IDLE" },
+              },
+            });
+          }
+          if (url.endsWith("/UpdateConversation")) {
+            return jsonResponse({ error: "boom" }, 500);
+          }
+          if (url.endsWith("/SendUserCascadeMessage")) {
+            sendCalledOnArchiveFail = true;
+          }
+          return jsonResponse({}, 404);
+        }) as unknown as typeof fetch,
+      },
+    );
+    expect(archiveFail.ok).toBe(false);
+    expect(sendCalledOnArchiveFail).toBe(false);
 
     const down = await createAgyConversation(
       { prompt: "hello" },

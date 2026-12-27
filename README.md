@@ -94,8 +94,9 @@ The OpenCode plugin registers Code Mode tools under the `peer` namespace:
   standalone `agy -p` process.
 - New `agy` conversations auto-match `cwd` to registered projects under
   `~/.gemini/config/projects/*.json` (falling back to `default-cli-project`),
-  and `--hidden` (`hidden: true`) archives them immediately via
-  `UpdateConversation` (or passes `--archived` to OpenCode).
+  and `--hidden` (`hidden: true`) creates the conversation empty, archives it
+  while idle via `UpdateConversation`, and then sends the prompt via
+  `SendUserCascadeMessage` (or passes `--archived` to OpenCode).
 - Detached OpenCode wakeups never pass `--dangerously-skip-permissions`.
 - In OpenCode, the bridge intercepts its own tools only; `read` strips tool
   outputs and reasoning parts from OpenCode session history and reads only
