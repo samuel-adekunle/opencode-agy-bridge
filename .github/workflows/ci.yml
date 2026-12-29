@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun build src/cli.ts --outfile hooks/opencode-agy-bridge.mjs --target=node --format=esm
+      - run: bunx tsc --noEmit
+      - run: bunx tsc -p tsconfig.test.json --noEmit
+      - run: bunx biome check src tests
+      - run: bun test
