@@ -1642,7 +1642,7 @@ async function handleSpawn(options, deps = {}) {
   if (options.mode === "plan") {
     args.push("--agent", "plan");
   } else {
-    args.push("--auto");
+    args.push("--agent", "build", "--auto");
   }
   if (options.hidden === true) {
     args.push("--archived");

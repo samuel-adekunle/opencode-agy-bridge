@@ -861,9 +861,17 @@ describe("peer bridge core", () => {
     );
     expect(newRes.peer).toBeNull();
     expect(calls[0]?.cmd).toBe("opencode");
+    expect(calls[0]?.args.slice(0, 4)).toEqual(["run", "--agent", "build", "--auto"]);
     expect(calls[0]?.args).toContain("--archived");
     expect(calls[0]?.args).toContain("--title");
     expect(calls[0]?.cwd).toBe("/tmp/oc-dir");
+
+    const planRes = await handleSpawn(
+      { agent: "opencode", text: "plan task", mode: "plan", cwd: "/tmp/oc-dir" },
+      deps,
+    );
+    expect(planRes.ok).toBe(true);
+    expect(calls[1]?.args.slice(0, 3)).toEqual(["run", "--agent", "plan"]);
 
     await expect(handleSpawn({ text: "bad", mode: "nope" }, deps)).rejects.toThrow("Invalid mode");
 
